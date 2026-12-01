@@ -1,0 +1,55 @@
+.gitignore:86: new blank line at EOF.
+NIVORA_API_INTEGRATION_GUIDE.md:53: trailing whitespace.
+[32m+[m[32m**Endpoint**: `POST /api/v1/integration/apps`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:80: trailing whitespace.
+[32m+[m[32m**Endpoint**: `POST /api/v1/integration/token`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:105: trailing whitespace.
+[32m+[m[32m**Endpoint**: `POST /api/v1/integration/auth/initiate`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:106: trailing whitespace.
+[32m+[m[32m**Headers**: `Authorization: Bearer <access_token>`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:137: trailing whitespace.
+[32m+[m[32m**Endpoint**: `GET /api/v1/integration/auth/status/{request_id}`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:138: trailing whitespace.
+[32m+[m[32m**Headers**: `Authorization: Bearer <access_token>`[m[41m  [m
+NIVORA_API_INTEGRATION_GUIDE.md:174: trailing whitespace.
+[32m+[m[41m    [m
+NIVORA_API_INTEGRATION_GUIDE.md:182: trailing whitespace.
+[32m+[m[41m    [m
+docs/NIVORA_COMPLETE_PROJECT_AUDIT.md:3: trailing whitespace.
+[32m+[m[32m**Audit Date:** 2026-12-02[m[41m  [m
+docs/NIVORA_COMPLETE_PROJECT_AUDIT.md:4: trailing whitespace.
+[32m+[m[32m**Workspace Audited:** `d:\projects\DeepGuard` (Git HEAD `f41edd8` + uncommitted working-tree features)[m[41m  [m
+docs/NIVORA_COMPLETE_PROJECT_AUDIT.md:5: trailing whitespace.
+[32m+[m[32m**Audit Mode:** Strictly Read-Only Inspection & Non-Destructive Test Execution[m[41m  [m
+docs/nivora_dashboard_full_reference.html:52: trailing whitespace.
+[32m+[m[41m            [m
+docs/nivora_dashboard_full_reference.html:90: trailing whitespace.
+[32m+[m[41m        [m
+docs/nivora_dashboard_full_reference.html:106: trailing whitespace.
+[32m+[m[41m                [m
+docs/nivora_dashboard_full_reference.html:123: trailing whitespace.
+[32m+[m[41m            [m
+docs/nivora_dashboard_full_reference.html:126: trailing whitespace.
+[32m+[m[41m                [m
+docs/nivora_dashboard_full_reference.html:176: trailing whitespace.
+[32m+[m[41m                    [m
+docs/nivora_dashboard_full_reference.html:289: trailing whitespace.
+[32m+[m[41m                    [m
+docs/nivora_dashboard_full_reference.html:401: trailing whitespace.
+[32m+[m[41m                    [m
+docs/nivora_dashboard_full_reference.html:630: trailing whitespace.
+[32m+[m[41m            [m
+docs/nivora_light_dashboard_reference.html:42: trailing whitespace.
+[32m+[m[41m        [m
+docs/nivora_light_dashboard_reference.html:69: trailing whitespace.
+[32m+[m[41m            [m
+docs/nivora_light_dashboard_reference.html:82: trailing whitespace.
+[32m+[m[41m                [m
+docs/nivora_light_dashboard_reference.html:180: trailing whitespace.
+[32m+[m[32m        const material = new THREE.MeshBasicMaterial({[m[41m [m
+docs/nivora_light_dashboard_reference.html:181: trailing whitespace.
+[32m+[m[32m            color: 0x2563eb,[m[41m [m
+tests/api/test_google_oauth_and_consent.py:50: trailing whitespace.
+[32m+[m[41m    [m
+tests/api/test_google_oauth_and_consent.py:128: trailing whitespace.
+[32m+[m[41m    [m

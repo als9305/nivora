@@ -8,6 +8,7 @@ and REST API endpoints.
 import os
 import sys
 import asyncio
+from unittest.mock import patch
 import pytest
 import numpy as np
 import cv2
@@ -27,6 +28,7 @@ from video.quality_checker import VideoQualityChecker
 from security.biometric_crypto import encrypt_template, decrypt_template, derive_256_key
 from backend.app.ml.face_model import face_model_instance
 from backend.app.services.face_service import FaceService
+from backend.app.services.liveness_service import LivenessService
 from backend.app.database.repositories import FaceTemplateRepository
 from backend.app.main import app
 
@@ -102,7 +104,7 @@ class TestFaceIdentityModule:
 
     def test_template_encryption_and_decryption_roundtrip(self):
         raw_emb = [0.002 * i for i in range(512)]
-        
+
         # Test encryption
         encrypted_doc = encrypt_template(raw_emb)
         assert "encrypted_template" in encrypted_doc
@@ -119,7 +121,7 @@ class TestFaceIdentityModule:
     def test_corrupted_ciphertext_decryption_failure(self):
         raw_emb = [0.001 * i for i in range(512)]
         encrypted_doc = encrypt_template(raw_emb)
-        
+
         # Corrupt authentication tag
         corrupted_doc = dict(encrypted_doc)
         corrupted_doc["authentication_tag"] = "AAAA" + encrypted_doc["authentication_tag"][4:]
@@ -149,9 +151,11 @@ class TestFaceIdentityModule:
             img = create_synthetic_face_image()
             b64 = cv2_to_base64(img)
 
-            # Enroll user with 2 samples
-            res = await FaceService.enroll_face(user_id, [b64, b64])
-            assert res["success"] is True
+            # Mock liveness to test template encryption and storage isolation
+            with patch("app.services.liveness_service.LivenessService.evaluate_passive_liveness", return_value={"success": True, "liveness": "LIVE", "score": 0.95, "details": {}}):
+                # Enroll user with 3 samples (minimum temporal requirement)
+                res = await FaceService.enroll_face(user_id, [b64, b64, b64])
+                assert res["success"] is True
 
             # Verify template info API response does NOT return raw 512-D embedding
             info = await FaceService.get_template_info(user_id)
@@ -170,8 +174,10 @@ class TestFaceIdentityModule:
             img = create_synthetic_face_image()
             b64 = cv2_to_base64(img)
 
-            # 1. Enroll (AEAD Encrypted)
-            await FaceService.enroll_face(user_id, [b64])
+            # 1. Enroll (AEAD Encrypted) with mocked live liveness
+            with patch("app.services.liveness_service.LivenessService.evaluate_passive_liveness", return_value={"success": True, "liveness": "LIVE", "score": 0.95, "details": {}}):
+                res = await FaceService.enroll_face(user_id, [b64, b64, b64])
+                assert res["success"] is True
 
             # 2. Verify with probe image (decrypted safely in memory)
             verif = await FaceService.verify_face(user_id, b64)
@@ -199,45 +205,46 @@ class TestFaceIdentityModule:
         asyncio.run(run_test())
 
     def test_api_face_endpoints(self):
-        with TestClient(app) as client:
-            user_id = "api_test_user_crypto"
-            img = create_synthetic_face_image()
-            b64 = cv2_to_base64(img)
+        with patch("app.services.liveness_service.LivenessService.evaluate_passive_liveness", return_value={"success": True, "liveness": "LIVE", "score": 0.95, "details": {}}):
+            with TestClient(app) as client:
+                user_id = "api_test_user_crypto"
+                img = create_synthetic_face_image()
+                b64 = cv2_to_base64(img)
 
-            # Test POST /api/v1/face/enroll
-            enroll_resp = client.post("/api/v1/face/enroll", json={
-                "user_id": user_id,
-                "images_base64": [b64]
-            })
-            assert enroll_resp.status_code == 200
-            data = enroll_resp.json()
-            assert data["success"] is True
-            assert data["template_id"]
+                # Test POST /api/v1/face/enroll with 3 frames
+                enroll_resp = client.post("/api/v1/face/enroll", json={
+                    "user_id": user_id,
+                    "images_base64": [b64, b64, b64]
+                })
+                assert enroll_resp.status_code == 200
+                data = enroll_resp.json()
+                assert data["success"] is True
+                assert data["template_id"]
 
-            # Test POST /api/v1/face/verify
-            verify_resp = client.post("/api/v1/face/verify", json={
-                "user_id": user_id,
-                "image_base64": b64
-            })
-            assert verify_resp.status_code == 200
-            vdata = verify_resp.json()
-            assert vdata["success"] is True
-            assert vdata["matched"] is True
+                # Test POST /api/v1/face/verify
+                verify_resp = client.post("/api/v1/face/verify", json={
+                    "user_id": user_id,
+                    "image_base64": b64
+                })
+                assert verify_resp.status_code == 200
+                vdata = verify_resp.json()
+                assert vdata["success"] is True
+                assert vdata["matched"] is True
 
-            # Verify raw 512-D embedding is NOT in response payload
-            assert "embedding" not in vdata
-            assert "decrypted_template" not in vdata
+                # Verify raw 512-D embedding is NOT in response payload
+                assert "embedding" not in vdata
+                assert "decrypted_template" not in vdata
 
-            # Test GET /api/v1/face/template/{user_id}
-            temp_resp = client.get(f"/api/v1/face/template/{user_id}")
-            assert temp_resp.status_code == 200
-            tdata = temp_resp.json()
-            assert tdata["enrolled"] is True
-            assert tdata["template"]["template_id"] == data["template_id"]
-            assert tdata["template"]["encrypted"] is True
-            assert "embedding" not in tdata["template"]
+                # Test GET /api/v1/face/template/{user_id}
+                temp_resp = client.get(f"/api/v1/face/template/{user_id}")
+                assert temp_resp.status_code == 200
+                tdata = temp_resp.json()
+                assert tdata["enrolled"] is True
+                assert tdata["template"]["template_id"] == data["template_id"]
+                assert tdata["template"]["encrypted"] is True
+                assert "embedding" not in tdata["template"]
 
-            # Test DELETE /api/v1/face/template/{user_id}
-            del_resp = client.delete(f"/api/v1/face/template/{user_id}")
-            assert del_resp.status_code == 200
-            assert del_resp.json()["success"] is True
+                # Test DELETE /api/v1/face/template/{user_id}
+                del_resp = client.delete(f"/api/v1/face/template/{user_id}")
+                assert del_resp.status_code == 200
+                assert del_resp.json()["success"] is True

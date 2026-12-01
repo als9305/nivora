@@ -1,456 +1,316 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Mic, CheckCircle2, AlertCircle, Loader2, Square, Volume2 } from 'lucide-react';
-import { encodeWavPcm16, mergePcmChunks } from '../hooks/useAudioRecorder';
-import { enrollVoiceSampleApi } from '../services/api';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ShieldCheck, Mic, CheckCircle2, AlertCircle, Loader2, Square, RefreshCw } from 'lucide-react';
+import { useAudioRecorder } from '../hooks/useAudioRecorder';
+import { enrollVoiceNaturalApi, getVoiceTemplateStatus } from '../services/api';
 import { useAuth } from '../auth/AuthContext';
+import { ThemeToggle } from '../components/ThemeToggle';
 
-const ENROLLMENT_PHRASES = [
-  { index: 1, text: "Blue Quebec Yankee", phonetic: "bloo keh-bek yang-kee" },
-  { index: 2, text: "Green Delta Seven", phonetic: "green del-tah sev-en" },
-  { index: 3, text: "Silver River Nine", phonetic: "sil-ver riv-er nyne" },
-];
+const MIN_DURATION_SEC = 10;
+const TARGET_DURATION_SEC = 15;
 
 export const VoiceEnrollmentPage = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user, setOnboardingStep } = useAuth();
+  const audioRecorder = useAudioRecorder();
 
-  const [currentSampleIndex, setCurrentSampleIndex] = useState(1);
-  const [completedSamples, setCompletedSamples] = useState([]);
-  const [step, setStep] = useState('IDLE'); // 'IDLE' | 'RECORDING' | 'PROCESSING' | 'COMPLETE' | 'FAILED'
+  const isReenroll = searchParams.get('mode') === 'reenroll' || user?.onboarding_step === null;
+
+  const [step, setStep] = useState('IDLE'); // 'IDLE' | 'RECORDING' | 'SAVING' | 'COMPLETE' | 'FAILED'
   const [error, setError] = useState(null);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [audioFrequencies, setAudioFrequencies] = useState([15, 20, 15, 30, 25, 40, 20, 35, 15, 25, 15, 20, 15]);
-  const [sessionId, setSessionId] = useState(null);
+  const [savedMeta, setSavedMeta] = useState(null);
 
-  // Audio recording refs
-  const micStreamRef = useRef(null);
-  const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
-  const pcmChunksRef = useRef([]);
-  const audioCtxRef = useRef(null);
-  const analyserRef = useRef(null);
-  const animFrameRef = useRef(null);
-  const timerIntervalRef = useRef(null);
-  const recordingStartedAtRef = useRef(null);
+  const pendingSubmitRef = useRef(false);
+  const autoStoppedRef = useRef(false);
 
-  // Clean up media streams and audio context on unmount
-  useEffect(() => {
-    return () => {
-      stopAllMedia();
-    };
-  }, []);
-
-  const stopAllMedia = () => {
-    if (timerIntervalRef.current) {
-      clearInterval(timerIntervalRef.current);
-      timerIntervalRef.current = null;
-    }
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch (e) {}
-    }
-    if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach(t => t.stop());
-      micStreamRef.current = null;
-    }
-    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-      try {
-        audioCtxRef.current.close();
-      } catch (e) {}
-    }
+  const formatTimer = (seconds) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const handleStartRecording = async () => {
-    setError(null);
-    setRecordingSeconds(0);
-    audioChunksRef.current = [];
-    pcmChunksRef.current = [];
-    if (timerIntervalRef.current) {
-      clearInterval(timerIntervalRef.current);
-      timerIntervalRef.current = null;
-    }
-
-    const activePhrase = ENROLLMENT_PHRASES[currentSampleIndex - 1];
-
-    try {
-      console.log('[NIVORA VOICE ENROLL] Requesting microphone...');
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            sampleRate: { ideal: 16000 },
-            channelCount: { ideal: 1 },
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: true
-          }
-        });
-      } catch (streamErr) {
-        console.warn("[NIVORA VOICE ENROLL] 16kHz constraint failed, retrying without sampleRate constraint:", streamErr);
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: true
-            }
-          });
-        } catch (fallbackErr) {
-          console.warn("[NIVORA VOICE ENROLL] Advanced audio constraints failed, falling back to basic audio:", fallbackErr);
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        }
-      }
-      micStreamRef.current = stream;
-
-      const audioTracks = stream.getAudioTracks();
-      console.log('[NIVORA VOICE ENROLL] Microphone granted.');
-      console.log(`[NIVORA VOICE ENROLL] Audio tracks: ${audioTracks.length}`);
-
-      // Web Audio API context for live spectrum visualizer and PCM conversion
-      let audioCtx;
-      try {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-      } catch (ctxErr) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      }
-      audioCtxRef.current = audioCtx;
-      if (audioCtx.state === 'suspended') await audioCtx.resume();
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 32;
-      source.connect(analyser);
-      analyserRef.current = analyser;
-
-      // Use raw Web Audio PCM instead of decoding a browser-specific
-      // MediaRecorder WebM/MP4 container after recording.
-      const pcmProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
-      source.connect(pcmProcessor);
-      pcmProcessor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-      pcmProcessor.onaudioprocess = event => {
-        pcmChunksRef.current.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-      };
-
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      const updateFrequencies = () => {
-        if (analyserRef.current) {
-          analyserRef.current.getByteFrequencyData(dataArray);
-          const freqs = Array.from(dataArray.slice(0, 13)).map(val =>
-            Math.max(15, Math.min(100, Math.round((val / 255) * 100)))
-          );
-          setAudioFrequencies(freqs);
-          animFrameRef.current = requestAnimationFrame(updateFrequencies);
-        }
-      };
-
-      const recorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = recorder;
-
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      recorder.onstop = async () => {
-        if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-        timerIntervalRef.current = null;
-        recordingStartedAtRef.current = null;
-        const chunkCount = pcmChunksRef.current.length;
-        console.log(`[NIVORA VOICE ENROLL] PCM blocks received: ${chunkCount}`);
-        console.log('[NIVORA VOICE ENROLL] Recording stopped.');
-        setStep('PROCESSING');
-
-        if (animFrameRef.current) {
-          cancelAnimationFrame(animFrameRef.current);
-          animFrameRef.current = null;
-        }
-
-        try {
-          const pcmSamples = mergePcmChunks(pcmChunksRef.current);
-          if (!pcmSamples.length) throw new Error('No microphone samples were captured.');
-          const durationSec = pcmSamples.length / audioCtx.sampleRate;
-
-          // Encode direct PCM to standard 16-bit 16kHz mono RIFF PCM WAV.
-          const wavArrayBuffer = encodeWavPcm16(pcmSamples, audioCtx.sampleRate, 16000);
-          const wavBytes = wavArrayBuffer.byteLength;
-          console.log(`[NIVORA VOICE ENROLL] PCM WAV generated: sampleRate=16000 channels=1 bits=16 duration=${durationSec.toFixed(2)} bytes=${wavBytes}`);
-
-          const wavBlob = new Blob([wavArrayBuffer], { type: 'audio/wav' });
-          const reader = new FileReader();
-
-          reader.onloadend = async () => {
-            const base64Audio = reader.result;
-            await submitEnrollmentSample(base64Audio);
-          };
-          reader.readAsDataURL(wavBlob);
-
-        } catch (procErr) {
-          console.error('[NIVORA VOICE ENROLL] Audio processing error:', procErr);
-          setError("Failed to process microphone audio recording. Please try again.");
-          setStep('IDLE');
-        } finally {
-          stream.getTracks().forEach(t => t.stop());
-          micStreamRef.current = null;
-          if (audioCtx.state !== 'closed') {
-            audioCtx.close().catch(() => {});
-          }
-        }
-      };
-
-      recorder.start(100);
-      setStep('RECORDING');
-      console.log(`[NIVORA VOICE ENROLL] Recording started. Speaking: "${activePhrase.text}"`);
-      updateFrequencies();
-
-      // Start recording duration timer
-      recordingStartedAtRef.current = performance.now();
-      timerIntervalRef.current = setInterval(() => {
-        const startedAt = recordingStartedAtRef.current;
-        if (startedAt !== null) {
-          setRecordingSeconds(Math.floor((performance.now() - startedAt) / 1000));
-        }
-      }, 250);
-
-      // Automatically stop after 3.5 seconds
-      setTimeout(() => {
-        if (recorder.state === 'recording') {
-          recorder.stop();
-        }
-      }, 3500);
-
-    } catch (err) {
-      console.error('[NIVORA VOICE ENROLL] Microphone access error:', err);
-      let msg = "Microphone access denied or unavailable.";
-      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        msg = "Microphone permission was denied. Please allow microphone access in your browser.";
-      }
-      setError(msg);
+  // Sync microphone permission / stream errors
+  useEffect(() => {
+    if (audioRecorder.status === 'FAILED' && audioRecorder.micError) {
+      pendingSubmitRef.current = false;
+      setError(audioRecorder.micError);
       setStep('FAILED');
     }
+  }, [audioRecorder.status, audioRecorder.micError]);
+
+  // Auto-stop at 15 seconds for natural 10-15s enrollment window
+  useEffect(() => {
+    if (
+      audioRecorder.isRecording &&
+      audioRecorder.recordingTimeSec >= TARGET_DURATION_SEC &&
+      !autoStoppedRef.current
+    ) {
+      autoStoppedRef.current = true;
+      pendingSubmitRef.current = true;
+      setStep('SAVING');
+      audioRecorder.stopRecording();
+    }
+  }, [audioRecorder.isRecording, audioRecorder.recordingTimeSec, audioRecorder]);
+
+  // Once WAV base64 encoding finishes after stopping, submit to backend and verify DB persistence
+  useEffect(() => {
+    const submitRecordedVoice = async () => {
+      if (
+        !pendingSubmitRef.current ||
+        audioRecorder.status !== 'SUCCESS' ||
+        !audioRecorder.audioBase64 ||
+        !user?.user_id
+      ) {
+        return;
+      }
+
+      pendingSubmitRef.current = false;
+      setStep('SAVING');
+      setError(null);
+
+      try {
+        const res = await enrollVoiceNaturalApi(user.user_id, audioRecorder.audioBase64);
+        if (!res?.success || !res?.template_id) {
+          throw new Error(res?.message || 'Voice enrollment quality check failed.');
+        }
+
+        // Verify encrypted template persistence in database before showing success
+        const persisted = await getVoiceTemplateStatus(user.user_id);
+        if (
+          !persisted?.enrolled ||
+          persisted?.template?.template_id !== res.template_id ||
+          !persisted?.template?.encrypted
+        ) {
+          throw new Error(
+            'Encrypted voice template could not be verified in database storage. Any previous template has been preserved.'
+          );
+        }
+
+        setSavedMeta(res);
+        setStep('COMPLETE');
+      } catch (err) {
+        console.error('[NIVORA VOICE ENROLL] Submission error:', err);
+        const detail = err?.response?.data?.detail;
+        const msg =
+          (typeof detail === 'string' ? detail : detail?.message) ||
+          err?.message ||
+          'Failed to save voice profile. Please record again in a quiet environment.';
+        setError(msg);
+        setStep('FAILED');
+      }
+    };
+
+    submitRecordedVoice();
+  }, [audioRecorder.status, audioRecorder.audioBase64, user?.user_id]);
+
+  const handleStart = async () => {
+    setError(null);
+    setSavedMeta(null);
+    pendingSubmitRef.current = false;
+    autoStoppedRef.current = false;
+    setStep('RECORDING');
+    await audioRecorder.startRecording();
   };
 
-  const handleStopRecording = () => {
-    if (timerIntervalRef.current) {
-      clearInterval(timerIntervalRef.current);
-      timerIntervalRef.current = null;
-    }
-    recordingStartedAtRef.current = null;
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
-    }
-  };
-
-  const submitEnrollmentSample = async (audioB64) => {
-    const userId = user?.user_id;
-    if (!userId) {
-      setError('Not authenticated. Please log in or register first.');
+  const handleStopAndSave = () => {
+    if (audioRecorder.recordingTimeSec < MIN_DURATION_SEC) {
+      setError(`Please speak naturally for at least ${MIN_DURATION_SEC} seconds (currently ${audioRecorder.recordingTimeSec}s).`);
       return;
     }
-
-    try {
-      const res = await enrollVoiceSampleApi(
-        userId,
-        audioB64,
-        currentSampleIndex,
-        3,
-        sessionId
-      );
-
-      console.log(`[NIVORA VOICE ENROLL] Sample ${currentSampleIndex} response:`, res);
-
-      if (res?.session_id) {
-        setSessionId(res.session_id);
-      }
-
-      if (res?.success) {
-        const nextCompleted = [...completedSamples, currentSampleIndex];
-        setCompletedSamples(nextCompleted);
-
-        if (res.status === 'VOICE_ENROLLMENT_COMPLETE' || currentSampleIndex >= 3) {
-          setStep('COMPLETE');
-        } else {
-          setCurrentSampleIndex(prev => prev + 1);
-          setStep('IDLE');
-        }
-      } else {
-        throw new Error(res?.message || `Voice sample ${currentSampleIndex} validation failed.`);
-      }
-    } catch (err) {
-      console.error('[NIVORA VOICE ENROLL] Enrollment API error:', err);
-      const errMsg = err?.response?.data?.detail?.message || err?.message || "Failed to enroll voice sample.";
-      setError(errMsg);
-      setStep('IDLE');
-    }
+    setError(null);
+    pendingSubmitRef.current = true;
+    setStep('SAVING');
+    audioRecorder.stopRecording();
   };
 
-  const currentPhrase = ENROLLMENT_PHRASES[currentSampleIndex - 1] || ENROLLMENT_PHRASES[0];
+  const progressPct = Math.min(100, Math.round((audioRecorder.recordingTimeSec / TARGET_DURATION_SEC) * 100));
+  const canFinishEarly = audioRecorder.isRecording && audioRecorder.recordingTimeSec >= MIN_DURATION_SEC;
 
   return (
-    <div className="min-h-screen bg-[#07090e] text-gray-200 flex flex-col justify-center items-center p-6 relative font-sans">
-      {/* Background Glow */}
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-purple-600/10 blur-[120px] rounded-full pointer-events-none" />
+    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col justify-center items-center p-4 sm:p-6 relative font-sans selection:bg-blue-600 selection:text-white">
+      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-100/60 blur-[120px] rounded-full pointer-events-none" />
 
-      <div className="w-full max-w-lg bg-[#0c1017] border border-[#1f293d] rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl relative z-10">
-
+      <div className="w-full max-w-lg bg-white border border-slate-200/80 rounded-2xl p-6 sm:p-8 space-y-6 shadow-xl relative z-10">
         {/* Header */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex p-3 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400 mb-1">
+        <div className="relative text-center space-y-2">
+          <div className="absolute right-0 top-0">
+            <ThemeToggle compact />
+          </div>
+          <div className="inline-flex p-3 rounded-2xl bg-blue-50 border border-blue-100 text-blue-600 mb-1">
             <Mic className="w-8 h-8" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-            Speaker Voice Profile Setup
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+            {isReenroll ? 'Re-Enroll Voice Profile' : 'Step 2 of 2: Voice Registration'}
           </h1>
-          <p className="text-xs text-gray-400 font-medium max-w-sm mx-auto">
-            Provide 3 distinct voice samples using your live microphone to build your encrypted 192-d biometric voiceprint.
+          <p className="text-xs text-slate-500 font-medium max-w-md mx-auto">
+            Speak naturally into your live microphone for 10–15 seconds to generate your encrypted 192-d speaker template.
           </p>
         </div>
 
         {/* Error Alert */}
         {error && (
-          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-start gap-3">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div role="alert" className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
             <div className="flex-1">
-              <span className="font-bold">Enrollment Notice: </span>
+              <span className="font-bold">Audio Check Notice: </span>
               <span>{error}</span>
             </div>
           </div>
         )}
 
-        {/* Step Indicator */}
-        <div className="grid grid-cols-3 gap-2 text-center text-xs font-mono">
-          {ENROLLMENT_PHRASES.map((phrase) => {
-            const isDone = completedSamples.includes(phrase.index);
-            const isCurrent = currentSampleIndex === phrase.index && step !== 'COMPLETE';
-            return (
-              <div
-                key={phrase.index}
-                className={`p-2.5 rounded-xl border transition-all ${
-                  isDone
-                    ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-400 font-bold'
-                    : isCurrent
-                    ? 'bg-purple-500/15 border-purple-500/50 text-purple-300 font-bold ring-1 ring-purple-500/40'
-                    : 'bg-[#07090e] border-[#1f293d] text-gray-500'
-                }`}
-              >
-                <div className="text-[10px] text-gray-400 mb-0.5">Sample {phrase.index}/3</div>
-                <div className="truncate text-xs font-bold">
-                  {isDone ? '✓ Enrolled' : isCurrent ? '● Active' : 'Waiting'}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Prompt Card */}
+        {/* Natural Speech Recording Card */}
         {step !== 'COMPLETE' && (
-          <div className="p-5 rounded-2xl bg-[#07090e] border border-[#1f293d] space-y-3 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-purple-400 text-xs font-mono font-bold uppercase tracking-wider">
-              <Volume2 className="w-3.5 h-3.5" />
-              <span>Prompt Phrase {currentPhrase.index} of 3</span>
+          <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4 text-center">
+            <div className="space-y-1">
+              <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-blue-600">
+                Natural Speech Capture (10–15 Seconds)
+              </p>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+                Talk naturally in your normal voice in a quiet environment—for example, introduce yourself or describe your work. No fixed phrase is required.
+              </p>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-white font-mono tracking-wide py-1">
-              "{currentPhrase.text}"
-            </div>
-            <p className="text-[11px] text-gray-400 font-mono">
-              Pronunciation: <span className="text-gray-300 italic">/{currentPhrase.phonetic}/</span>
-            </p>
 
             {/* Spectrum Visualizer */}
-            <div className="flex items-end justify-center gap-1.5 h-12 pt-2 px-4">
-              {audioFrequencies.map((freq, i) => (
+            <div className="flex items-end justify-center gap-1.5 h-14 pt-2 px-4">
+              {audioRecorder.audioFrequencies.map((freq, i) => (
                 <div
                   key={i}
                   className={`w-2 rounded-full transition-all duration-75 ${
-                    step === 'RECORDING'
-                      ? 'bg-gradient-to-t from-purple-500 to-indigo-400 shadow-sm shadow-purple-500/50'
-                      : 'bg-[#1f293d]'
+                    audioRecorder.isRecording
+                      ? 'bg-blue-600 shadow-sm shadow-blue-500/40'
+                      : 'bg-slate-300'
                   }`}
-                  style={{ height: step === 'RECORDING' ? `${Math.max(15, freq)}%` : '15%' }}
+                  style={{ height: audioRecorder.isRecording ? `${Math.max(15, freq)}%` : '15%' }}
                 />
               ))}
             </div>
 
-            <p className="text-[11px] text-gray-500 font-mono">
-              {step === 'RECORDING'
-                ? `Recording live speech... (${recordingSeconds}s)`
-                : step === 'PROCESSING'
-                ? 'Processing ECAPA-TDNN 192-d speaker embedding...'
-                : 'Click [Start Recording] and read the phrase clearly.'}
-            </p>
+            {/* Timer & Progress Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
+                <span>
+                  {audioRecorder.isRecording
+                    ? `Recording ${formatTimer(audioRecorder.recordingTimeSec)}`
+                    : step === 'SAVING'
+                    ? 'Validating quality & saving...'
+                    : 'Ready to record'}
+                </span>
+                <span>{formatTimer(audioRecorder.recordingTimeSec)} / 00:{TARGET_DURATION_SEC}</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    audioRecorder.recordingTimeSec >= MIN_DURATION_SEC ? 'bg-emerald-500' : 'bg-blue-600'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 font-mono">
+                {audioRecorder.isRecording
+                  ? audioRecorder.recordingTimeSec < MIN_DURATION_SEC
+                    ? `Keep speaking naturally (${MIN_DURATION_SEC - audioRecorder.recordingTimeSec}s remaining to minimum)...`
+                    : 'Minimum 10s reached. You can finish now or keep speaking up to 15s.'
+                  : step === 'SAVING'
+                  ? 'Checking duration, noise, clipping & encrypting 192-d template...'
+                  : 'Click Start Microphone to begin.'}
+              </p>
+            </div>
           </div>
         )}
 
         {/* Action Controls */}
         {step !== 'COMPLETE' ? (
           <div className="space-y-3">
-            {step === 'RECORDING' ? (
+            {audioRecorder.isRecording ? (
               <button
-                onClick={handleStopRecording}
-                className="w-full py-4 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-bold text-xs uppercase tracking-wider font-mono shadow-lg shadow-rose-500/25 transition animate-pulse flex items-center justify-center gap-2 cursor-pointer"
+                type="button"
+                onClick={handleStopAndSave}
+                disabled={!canFinishEarly}
+                className={`w-full py-4 rounded-xl font-bold text-xs uppercase tracking-wider font-mono shadow-md transition flex items-center justify-center gap-2 ${
+                  canFinishEarly
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/20 cursor-pointer'
+                    : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                }`}
               >
-                <Square className="w-4 h-4 fill-white" />
-                <span>Stop Recording ({recordingSeconds}s)</span>
+                <Square className="w-4 h-4 fill-current" />
+                <span>
+                  {canFinishEarly
+                    ? `Stop & Save Voice Profile (${audioRecorder.recordingTimeSec}s)`
+                    : `Recording... Speak for at least ${MIN_DURATION_SEC}s (${audioRecorder.recordingTimeSec}s)`}
+                </span>
               </button>
             ) : (
-              <button
-                onClick={handleStartRecording}
-                disabled={step === 'PROCESSING'}
-                className="w-full py-4 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-bold text-xs uppercase tracking-wider font-mono shadow-lg shadow-purple-500/25 disabled:opacity-50 transition flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {step === 'PROCESSING' ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Extracting 192-d Voice Embedding...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-4 h-4" />
-                    <span>Start Recording Sample {currentSampleIndex}/3</span>
-                  </>
+              <div className="flex gap-3">
+                {isReenroll && step !== 'SAVING' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/enrollment')}
+                    className="w-1/3 py-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={handleStart}
+                  disabled={step === 'SAVING'}
+                  className="flex-1 py-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider font-mono shadow-md shadow-blue-500/20 disabled:opacity-60 transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {step === 'SAVING' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Extracting &amp; Saving Voiceprint...</span>
+                    </>
+                  ) : step === 'FAILED' ? (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Record Again (10–15s)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-4 h-4" />
+                      <span>Start Microphone (10–15s)</span>
+                    </>
+                  )}
+                </button>
+              </div>
             )}
           </div>
         ) : (
-          /* Completion State */
           <div className="space-y-4">
-            <div className="p-5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 space-y-2 text-center">
-              <div className="inline-flex p-2.5 rounded-full bg-emerald-500/20 mb-1">
-                <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 space-y-2 text-center">
+              <div className="inline-flex p-2.5 rounded-full bg-emerald-100 mb-1">
+                <CheckCircle2 className="w-7 h-7 text-emerald-600" />
               </div>
-              <h2 className="text-base font-bold text-white">Voice Profile Enrolled Successfully</h2>
-              <p className="text-xs text-gray-300 leading-relaxed max-w-sm mx-auto">
-                3 distinct vocal samples captured. 192-dimensional ECAPA-TDNN centroid template generated and securely encrypted with AES-256-GCM.
+              <h2 className="text-base font-bold text-slate-900">Voice Profile Saved Successfully</h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+                {savedMeta?.duration_sec ? `${savedMeta.duration_sec}s of natural speech validated. ` : ''}
+                192-dimensional ECAPA-TDNN speaker template generated, AES-256-GCM encrypted, and confirmed in database storage.
               </p>
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                setOnboardingStep(null);
-                navigate('/dashboard', { replace: true });
+                if (isReenroll) {
+                  navigate('/enrollment', { replace: true });
+                } else {
+                  setOnboardingStep(null);
+                  navigate('/dashboard', { replace: true });
+                }
               }}
-              className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs uppercase tracking-wider font-mono shadow-lg shadow-emerald-500/25 transition cursor-pointer flex items-center justify-center gap-2"
+              className="w-full py-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider font-mono shadow-md shadow-emerald-500/20 transition cursor-pointer flex items-center justify-center gap-2"
             >
-              <span>Continue to Dashboard →</span>
+              <span>{isReenroll ? 'Return to Biometric Profiles →' : 'Continue to Dashboard →'}</span>
             </button>
           </div>
         )}
 
-        {/* Security Badge */}
-        <div className="pt-2 border-t border-[#1f293d] flex items-center justify-center gap-2 text-[10px] text-gray-500 font-mono">
-          <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-          <span>SpeechBrain ECAPA-TDNN 192-d Centroid • AES-256-GCM Encrypted</span>
+        <div className="pt-2 border-t border-slate-100 flex items-center justify-center gap-2 text-[10px] text-slate-400 font-mono">
+          <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
+          <span>SpeechBrain ECAPA-TDNN 192-d • Quality, Noise &amp; Clipping Gate • AES-256-GCM</span>
         </div>
-
       </div>
     </div>
   );

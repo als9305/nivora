@@ -1,101 +1,135 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { 
-  ShieldCheck, 
-  LayoutDashboard, 
-  History, 
-  Lock, 
+import {
+  LayoutDashboard,
+  ShieldCheck,
+  History,
+  Lock,
   Settings,
-  Sparkles,
-  ArrowRight, LogOut
+  Layers,
+  BarChart3,
+  LogOut,
+  ChevronRight,
+  Fingerprint,
+  FileCode2,
+  Building
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { ThemeToggle } from './ThemeToggle';
 
 export function Sidebar() {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    const toggle = () => setMobileOpen((open) => !open);
+    const close = () => setMobileOpen(false);
+    window.addEventListener('nivora:toggle-navigation', toggle);
+    window.addEventListener('nivora:close-navigation', close);
+    return () => {
+      window.removeEventListener('nivora:toggle-navigation', toggle);
+      window.removeEventListener('nivora:close-navigation', close);
+    };
+  }, []);
+
   const handleLogout = () => {
     signOut();
-    navigate('/login', { replace: true });
+    navigate('/', { replace: true });
   };
+
   const navItems = [
-    { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
-    { name: 'Start Authentication', path: '/auth', icon: ShieldCheck },
-    { name: 'History', path: '/history', icon: History },
-    { name: 'Security', path: '/security', icon: Lock },
-    { name: 'Settings', path: '/settings', icon: Settings },
+    { name: 'Overview', path: '/dashboard', icon: LayoutDashboard },
+    { name: 'Start Verification', path: '/auth', icon: ShieldCheck },
+    { name: 'ID Document Check', path: '/id-verification', icon: FileCode2 },
+    { name: 'Verification History', path: '/history', icon: History },
+    { name: 'Biometric Profiles', path: '/enrollment', icon: Fingerprint },
+    { name: 'Security & Fraud Alerts', path: '/security', icon: Lock },
+    { name: 'Enterprise Analytics', path: '/analytics', icon: BarChart3 },
+    { name: 'API Integrations', path: '/integrations', icon: Layers },
+    { name: 'Developer Docs', path: '/docs', icon: FileCode2 },
+    { name: 'Settings & Policies', path: '/settings', icon: Settings },
   ];
 
+  const userInitial = (user?.name?.charAt(0) || user?.email?.charAt(0) || 'U').toUpperCase();
+
   return (
-    <aside className="w-[272px] bg-gradient-to-b from-[#101827]/95 via-[#0c1017]/95 to-[#080b12]/95 border-r border-slate-700/50 flex flex-col h-screen sticky top-0 z-30 select-none shadow-[18px_0_48px_-28px_rgba(0,0,0,0.9)] backdrop-blur-xl">
-      {/* Brand Header */}
-      <div className="h-[76px] flex items-center px-5 border-b border-slate-700/50">
-        <NavLink to="/" className="flex items-center gap-3 group">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 via-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/25 group-hover:scale-105 transition-transform ring-1 ring-blue-300/20">
-            <ShieldCheck className="w-5 h-5 text-white" />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-bold text-lg tracking-[0.08em] bg-gradient-to-r from-white via-slate-200 to-blue-300 bg-clip-text text-transparent font-mono">NIVORA</span>
-              <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-300 font-mono font-semibold border border-blue-400/25">SECURE</span>
+    <>
+      {mobileOpen && <button className="nv-navigation-scrim" onClick={() => setMobileOpen(false)} aria-label="Close navigation" />}
+      <aside className={`nv-sidebar w-64 bg-white border-r border-slate-200 flex flex-col justify-between h-screen shrink-0 select-none shadow-sm z-30 ${mobileOpen ? 'nv-sidebar--open' : ''}`} aria-label="Primary navigation">
+      <div>
+        {/* Brand Header */}
+        <div className="h-16 flex items-center px-6 border-b border-slate-100 justify-between">
+          <NavLink to="/dashboard" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm shadow-sm shadow-blue-500/20">
+              N
             </div>
-            <p className="text-[11px] text-slate-400 -mt-0.5">Enterprise Identity Console</p>
+            <div>
+              <span className="text-base font-bold tracking-tight text-slate-900 block leading-none">Nivora</span>
+              <span className="text-[10px] text-slate-500 font-medium">Customer Portal</span>
+            </div>
+          </NavLink>
+          <ThemeToggle compact />
+        </div>
+
+        {/* Workspace Badge */}
+        <div className="px-4 pt-3 pb-1">
+          <div className="p-2 rounded-lg bg-slate-50 border border-slate-100 flex items-center gap-2 text-xs text-slate-600">
+            <Building className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span className="font-semibold text-slate-800 truncate text-[11px]">{user?.organization || 'Enterprise Workspace'}</span>
           </div>
-        </NavLink>
+        </div>
+
+        {/* Navigation Links */}
+        <nav className="p-4 space-y-1">
+          {navItems.map((item, idx) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={idx}
+                to={item.path}
+                onClick={() => setMobileOpen(false)}
+                className={({ isActive }) =>
+                  `flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-semibold transition ${
+                    isActive
+                      ? 'bg-blue-50 text-blue-700 border border-blue-100 shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                  }`
+                }
+              >
+                <div className="flex items-center gap-3">
+                  <Icon className="w-4 h-4" />
+                  <span>{item.name}</span>
+                </div>
+                <ChevronRight className="w-3.5 h-3.5 opacity-40" />
+              </NavLink>
+            );
+          })}
+        </nav>
       </div>
 
-      {/* Navigation Links */}
-      <div className="flex-1 overflow-y-auto px-3 py-5 space-y-1.5">
-        <div className="px-3 text-[10px] font-bold text-slate-500 tracking-[0.16em] font-mono uppercase mb-3 flex items-center gap-2">
-          <span className="h-px flex-1 bg-slate-700/60" /> NAVIGATION <span className="h-px flex-1 bg-slate-700/60" />
-        </div>
-        {navItems.map((item, itemIdx) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={itemIdx}
-              to={item.path}
-              className={({ isActive }) =>
-                `flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-gradient-to-r from-blue-500/18 to-indigo-500/10 text-blue-300 font-semibold border border-blue-400/30 shadow-lg shadow-blue-500/10'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent'
-                }`
-              }
-            >
-              <div className="flex items-center gap-3">
-                <Icon className="w-4 h-4 text-blue-400" />
-                <span>{item.name}</span>
-              </div>
-              <ArrowRight className="w-3.5 h-3.5 opacity-40 transition-opacity" />
-            </NavLink>
-          );
-        })}
-      </div>
-
-      {/* Active Engine Footer Badge */}
-      <div className="p-4 border-t border-slate-700/50 bg-[#07090e]/40">
-        <div className="p-3.5 rounded-xl bg-gradient-to-br from-slate-800/70 to-[#0a0d14] border border-slate-700/60 shadow-inner">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-              Nivora Core
-            </span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_10px_rgba(52,211,153,0.8)]" />
+      {/* User Profile & Logout Footer */}
+      <div className="p-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 overflow-hidden">
+          <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 border border-blue-200 flex items-center justify-center font-bold text-xs shrink-0">
+            {userInitial}
           </div>
-          <p className="text-[11px] text-slate-400 font-mono">Multimodal Engine Active</p>
-        </div>
-        <div className="mt-3 px-1 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="truncate text-[11px] font-semibold text-slate-300">{user?.name}</p>
-            <p className="truncate text-[10px] text-slate-500 font-mono">{user?.email}</p>
+          <div className="overflow-hidden min-w-0">
+            <p className="text-xs font-semibold text-slate-900 truncate">{user?.name || 'Authorized User'}</p>
+            <p className="text-[10px] text-slate-500 truncate">{user?.email}</p>
           </div>
-          <button onClick={handleLogout} className="shrink-0 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/10 hover:text-rose-200 transition" aria-label="Log out">
-            <LogOut className="w-3.5 h-3.5" /> Logout
-          </button>
         </div>
+        <button
+          onClick={handleLogout}
+          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition shrink-0"
+          title="Sign out to Public Homepage"
+          aria-label="Sign out"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }
 

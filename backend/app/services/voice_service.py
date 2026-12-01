@@ -20,7 +20,7 @@ root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
-from models.voice_auth import voice_auth_engine
+from models.voice_auth import voice_auth_engine, AudioPreprocessor, AudioFeatureExtractor
 from security.biometric_crypto import decrypt_template
 
 
@@ -47,14 +47,15 @@ class VoiceSessionManager:
     Manages short-lived, one-time-use cryptographic authentication sessions & challenge phrases.
     """
     @staticmethod
-    def create_session(user_id: Optional[str] = None, purpose: str = "VERIFY", ttl_seconds: int = 300) -> Dict[str, Any]:
+    def create_session(user_id: Optional[str] = None, purpose: str = "VERIFY", ttl_seconds: int = 300, integration_request_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Creates a new random authentication session with a server-generated 3-word challenge phrase.
+        Server enforces strict expiry timestamp (default 300 seconds / 5 minutes).
         """
         session_id = f"vsess_{uuid.uuid4().hex[:16]}"
         chosen_words = random.sample(PHONETIC_WORDS, 3)
         challenge_phrase = f"{chosen_words[0].capitalize()} {chosen_words[1]} {chosen_words[2]}"
-        
+
         now = time.time()
         session_doc = {
             "session_id": session_id,
@@ -64,11 +65,59 @@ class VoiceSessionManager:
             "created_at": now,
             "expires_at": now + ttl_seconds,
             "expires_in": ttl_seconds,
-            "consumed": False
+            "duration_seconds": ttl_seconds,
+            "consumed": False,
+            "is_expired": False,
+            "integration_request_id": integration_request_id
         }
         _active_voice_sessions[session_id] = session_doc
-        logger.info(f"Created voice session {session_id} with challenge '{challenge_phrase}'")
+        logger.info(f"Created authentication session {session_id} (TTL: {ttl_seconds}s, expires_at: {session_doc['expires_at']}) with challenge '{challenge_phrase}'")
         return session_doc
+
+    @staticmethod
+    def get_session_status(session_id: str) -> Dict[str, Any]:
+        """
+        Retrieves real-time session status and remaining lifetime in seconds.
+        Synchronizes frontend countdown with server authoritative clock.
+        """
+        if not session_id or session_id not in _active_voice_sessions:
+            return {"exists": False, "status": "NOT_FOUND", "remaining_seconds": 0.0, "is_expired": True}
+
+        session = _active_voice_sessions[session_id]
+        now = time.time()
+        expires_at = session.get("expires_at", 0)
+        remaining = max(0.0, expires_at - now)
+        is_expired = now > expires_at or session.get("is_expired", False)
+
+        if is_expired:
+            session["is_expired"] = True
+
+        status = "EXPIRED" if is_expired else ("CONSUMED" if session.get("fusion_consumed") else "ACTIVE")
+        return {
+            "exists": True,
+            "session_id": session_id,
+            "user_id": session.get("user_id"),
+            "created_at": session.get("created_at"),
+            "expires_at": expires_at,
+            "duration_seconds": session.get("duration_seconds", 300),
+            "remaining_seconds": round(remaining, 1),
+            "is_expired": is_expired,
+            "consumed": session.get("consumed", False),
+            "fusion_consumed": session.get("fusion_consumed", False),
+            "status": status,
+            "challenge_phrase": session.get("challenge_phrase"),
+            "integration_request_id": session.get("integration_request_id")
+        }
+
+    @staticmethod
+    def expire_session(session_id: str) -> bool:
+        """Explicitly expires and invalidates an authentication session."""
+        if not session_id or session_id not in _active_voice_sessions:
+            return False
+        session = _active_voice_sessions[session_id]
+        session["is_expired"] = True
+        session["expires_at"] = time.time() - 1.0
+        return True
 
     @staticmethod
     def validate_and_consume_session(session_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -80,11 +129,12 @@ class VoiceSessionManager:
             return None, "SESSION_NOT_FOUND"
 
         session = _active_voice_sessions[session_id]
+        if session.get("is_expired") or time.time() > session.get("expires_at", 0):
+            session["is_expired"] = True
+            return None, "SESSION_EXPIRED"
+
         if session.get("consumed", False):
             return None, "SESSION_ALREADY_USED"
-
-        if time.time() > session.get("expires_at", 0):
-            return None, "SESSION_EXPIRED"
 
         # Mark consumed immediately (one-time consumption)
         session["consumed"] = True
@@ -96,6 +146,10 @@ class VoiceSessionManager:
         session = _active_voice_sessions.get(session_id)
         if not session:
             return
+        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
+            session["is_expired"] = True
+            logger.warning(f"Rejecting face evidence for expired session {session_id}")
+            return
         if not session.get("user_id"):
             session["user_id"] = user_id
         session["face_evidence"] = result
@@ -105,6 +159,10 @@ class VoiceSessionManager:
         """Attach server-generated face liveness evidence to session."""
         session = _active_voice_sessions.get(session_id)
         if not session:
+            return
+        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
+            session["is_expired"] = True
+            logger.warning(f"Rejecting liveness evidence for expired session {session_id}")
             return
         if not session.get("user_id"):
             session["user_id"] = user_id
@@ -116,6 +174,10 @@ class VoiceSessionManager:
         session = _active_voice_sessions.get(session_id)
         if not session:
             return
+        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
+            session["is_expired"] = True
+            logger.warning(f"Rejecting deepfake evidence for expired session {session_id}")
+            return
         if not session.get("user_id"):
             session["user_id"] = user_id
         session["deepfake_evidence"] = result
@@ -125,6 +187,8 @@ class VoiceSessionManager:
         """Retrieve pre-verified session evidence without consuming voice token."""
         session = _active_voice_sessions.get(session_id)
         if not session:
+            return None
+        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
             return None
         if session.get("user_id") and session.get("user_id") != user_id:
             return None
@@ -139,6 +203,9 @@ class VoiceSessionManager:
         """
         session = _active_voice_sessions.get(session_id)
         if not session or not session.get("consumed"):
+            return
+        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
+            session["is_expired"] = True
             return
         if session.get("user_id") and session.get("user_id") != user_id:
             return
@@ -282,6 +349,9 @@ class VoiceService:
                 "message": f"Failed to aggregate voice template embedding: {str(e)}"
             }
 
+        # Snapshot existing template so re-enrollment preserves it until replacement is saved
+        existing_template = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+
         # Persist template in VoiceTemplateRepository (AEAD encrypted AES-256-GCM)
         template_record = {
             "model_name": "SpeechBrain_ECAPA_TDNN",
@@ -292,13 +362,38 @@ class VoiceService:
             "total_submitted": len(audio_samples_base64),
             "status": "ACTIVE"
         }
-        template_id = await VoiceTemplateRepository.save_template(user_id, template_record)
+        try:
+            template_id = await VoiceTemplateRepository.save_template(user_id, template_record)
+            persisted = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+        except Exception as persist_err:
+            logger.error("Voice template persistence error for user '%s': %s", user_id, persist_err, exc_info=True)
+            if existing_template:
+                try:
+                    await VoiceTemplateRepository.restore_template(user_id, existing_template)
+                except Exception:
+                    pass
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Unable to save encrypted voice template to database. Any previous valid template has been preserved."
+            }
+
+        if not persisted or persisted.get("template_id") != template_id or "encrypted_template" not in persisted or "embedding" in persisted:
+            if existing_template:
+                await VoiceTemplateRepository.restore_template(user_id, existing_template)
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Voice template persistence could not be verified. Previous template preserved."
+            }
 
         elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
         return {
             "success": True,
             "status": "VOICE_ENROLLMENT_COMPLETE",
+            "enrolled": True,
+            "persisted": True,
             "user_id": user_id,
             "template_id": template_id,
             "samples_processed": len(audio_samples_base64),
@@ -308,6 +403,281 @@ class VoiceService:
             "processing_time_ms": elapsed_ms,
             "message": f"Voice profile successfully enrolled for user '{user_id}' ({len(valid_embeddings)} valid samples).",
             "sample_reports": sample_reports
+        }
+
+    @staticmethod
+    def _inspect_enrollment_audio(raw_bytes: bytes) -> Dict[str, Any]:
+        """
+        Computes enrollment-only duration, raw clipping, and SNR diagnostics from raw audio bytes
+        without modifying AudioPreprocessor in models/voice_auth.py.
+        """
+        import io
+        import wave
+        import numpy as np
+        import scipy.signal
+
+        metrics = {
+            "raw_duration_sec": None,
+            "raw_clipping_ratio": 0.0,
+            "estimated_snr_db": None,
+            "noise_floor_rms": 0.0,
+        }
+        try:
+            samples = None
+            framerate = 0
+            try:
+                with wave.open(io.BytesIO(raw_bytes), 'rb') as wf:
+                    channels = wf.getnchannels()
+                    sample_width = wf.getsampwidth()
+                    framerate = wf.getframerate()
+                    n_frames = wf.getnframes()
+                    raw_frames = wf.readframes(n_frames)
+                if n_frames > 0 and raw_frames:
+                    if sample_width == 2:
+                        samples = np.frombuffer(raw_frames, dtype=np.int16).astype(np.float32) / 32768.0
+                    elif sample_width == 4:
+                        samples = np.frombuffer(raw_frames, dtype=np.int32).astype(np.float32) / 2147483648.0
+                    elif sample_width == 1:
+                        samples = (np.frombuffer(raw_frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                    else:
+                        samples = np.frombuffer(raw_frames, dtype=np.float32)
+                    if channels > 1:
+                        samples = samples.reshape(-1, channels).mean(axis=1)
+            except Exception:
+                import soundfile as sf
+                samples, framerate = sf.read(io.BytesIO(raw_bytes), dtype='float32')
+                if samples.ndim > 1:
+                    samples = samples.mean(axis=1)
+
+            if samples is None or len(samples) == 0 or framerate <= 0:
+                return metrics
+
+            if framerate != 16000:
+                from math import gcd
+                g = gcd(int(framerate), 16000)
+                samples = scipy.signal.resample_poly(samples, 16000 // g, int(framerate) // g).astype(np.float32)
+                framerate = 16000
+
+            metrics["raw_duration_sec"] = round(float(len(samples)) / float(framerate), 3)
+            metrics["raw_clipping_ratio"] = round(float(np.mean(np.abs(samples) >= 0.98)), 4)
+
+            max_amp = float(np.max(np.abs(samples)))
+            normalized = samples / max_amp if max_amp > 1e-6 else samples
+            frame_len = int(framerate * 0.02)
+            hop_len = int(framerate * 0.01)
+            if len(normalized) >= frame_len:
+                num_frames = (len(normalized) - frame_len) // hop_len + 1
+                frame_energies = np.array([
+                    np.sum(normalized[i * hop_len: i * hop_len + frame_len] ** 2)
+                    for i in range(num_frames)
+                ])
+                noise_floor = float(np.percentile(frame_energies, 15))
+                peak_energy = float(np.percentile(frame_energies, 95))
+                vad_threshold = max(0.0005, noise_floor + 0.05 * max(0.0, peak_energy - noise_floor))
+                speech_indices = np.where(frame_energies > vad_threshold)[0]
+                if len(speech_indices) > 0:
+                    speech_energy = float(np.median(frame_energies[speech_indices]))
+                    metrics["estimated_snr_db"] = round(
+                        float(10.0 * np.log10((speech_energy + 1e-9) / max(noise_floor, 1e-9))),
+                        2,
+                    )
+                else:
+                    metrics["estimated_snr_db"] = 0.0
+                metrics["noise_floor_rms"] = round(float(np.sqrt(max(0.0, noise_floor) / max(1, frame_len))), 5)
+        except Exception:
+            pass
+        return metrics
+
+    @classmethod
+    async def enroll_voice_natural(
+        cls,
+        user_id: str,
+        audio_b64: str,
+        min_duration_sec: float = 9.5,
+        min_speech_sec: float = 3.0
+    ) -> Dict[str, Any]:
+        """
+        Enrolls a speaker identity template from a single 10-15 second natural-speech recording.
+        Validates audio quality, duration, background noise, and clipping; extracts the
+        192-d ECAPA-TDNN speaker embedding; encrypts with AES-256-GCM; and verifies
+        database persistence. Does NOT use random challenge phrases or phrase matching.
+        Preserves any previous valid template until replacement persistence succeeds.
+        """
+        import numpy as np
+        import scipy.signal
+
+        start_time = time.time()
+        if not user_id or not user_id.strip():
+            return {
+                "success": False,
+                "error_code": "INVALID_USER_ID",
+                "message": "A valid user_id must be provided for voice enrollment."
+            }
+
+        raw_bytes = cls.decode_audio_payload(audio_b64)
+        if not raw_bytes:
+            return {
+                "success": False,
+                "error_code": "VOICE_INVALID_AUDIO",
+                "message": "Audio payload decode failed. Please record again using your live microphone."
+            }
+
+        # Snapshot existing template before modifying anything
+        existing_template = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+
+        enroll_metrics = cls._inspect_enrollment_audio(raw_bytes)
+        signal, sample_rate, quality_audit = AudioPreprocessor.decode_wav_bytes(raw_bytes)
+        del raw_bytes  # Discard raw audio immediately
+
+        if not quality_audit.get("pass") or signal is None:
+            return {
+                "success": False,
+                "error_code": quality_audit.get("error_code", "VOICE_INVALID_AUDIO"),
+                "message": quality_audit.get("message", "Audio quality check failed. Please speak clearly into your microphone."),
+                "audio_quality": quality_audit,
+            }
+
+        quality_audit.update({k: v for k, v in enroll_metrics.items() if v is not None})
+        raw_duration = float(enroll_metrics.get("raw_duration_sec") or quality_audit.get("duration_sec", 0.0))
+        speech_duration = float(quality_audit.get("speech_duration_sec", 0.0))
+        clipping_ratio = float(quality_audit.get("clipping_ratio", 0.0))
+        raw_clipping_ratio = float(enroll_metrics.get("raw_clipping_ratio", 0.0))
+        rms_energy = float(quality_audit.get("rms_energy", 0.0))
+        silence_ratio = float(quality_audit.get("silence_ratio", 0.0))
+        snr_db = float(enroll_metrics.get("estimated_snr_db") or 0.0)
+        noise_floor_rms = float(enroll_metrics.get("noise_floor_rms") or 0.0)
+
+        # 1. Duration validation (10-15s natural speech target, 9.5s tolerance for browser timer drift)
+        if raw_duration < min_duration_sec:
+            del signal
+            return {
+                "success": False,
+                "error_code": "AUDIO_TOO_SHORT",
+                "message": f"Recording duration ({raw_duration:.1f}s) is too short. Please speak naturally for 10 to 15 seconds.",
+                "audio_quality": quality_audit,
+            }
+
+        if speech_duration < min_speech_sec:
+            del signal
+            return {
+                "success": False,
+                "error_code": "INSUFFICIENT_SPEECH_DURATION",
+                "message": f"Only {speech_duration:.1f}s of active speech was detected. Please speak naturally throughout the 10–15 second recording.",
+                "audio_quality": quality_audit,
+            }
+
+        # 2. Clipping check (true mic saturation or heavily flat-topped signal)
+        if raw_clipping_ratio > 0.05 or clipping_ratio > 0.25:
+            del signal
+            return {
+                "success": False,
+                "error_code": "EXCESSIVE_AUDIO_CLIPPING",
+                "message": "Microphone clipping or distortion detected. Move slightly back from the microphone or lower input gain.",
+                "audio_quality": quality_audit,
+            }
+
+        # 3. Signal / Silence check
+        if rms_energy < 0.012 or silence_ratio > 0.80:
+            del signal
+            return {
+                "success": False,
+                "error_code": "LOW_VOICE_SIGNAL",
+                "message": "Voice volume is too low or mostly silent. Speak clearly in a normal conversational tone.",
+                "audio_quality": quality_audit,
+            }
+
+        # 4. Background noise check (high noise floor + low SNR + broadband flatness)
+        _, _, stft_complex = scipy.signal.stft(signal, fs=sample_rate, nperseg=512, noverlap=352)
+        pow_spec = np.abs(stft_complex) ** 2 + 1e-12
+        geo_mean = np.exp(np.mean(np.log(pow_spec), axis=0))
+        arith_mean = np.mean(pow_spec, axis=0)
+        spectral_flatness = float(np.median(geo_mean / (arith_mean + 1e-12)))
+        quality_audit["spectral_flatness"] = round(spectral_flatness, 4)
+
+        if noise_floor_rms >= 0.02 and snr_db < 6.0 and spectral_flatness > 0.35:
+            del signal
+            return {
+                "success": False,
+                "error_code": "EXCESSIVE_BACKGROUND_NOISE",
+                "message": "High background noise detected. Please record in a quieter environment and try again.",
+                "audio_quality": quality_audit,
+            }
+
+        # 5. Extract 192-d ECAPA-TDNN speaker embedding (no phrase matching)
+        try:
+            feats = AudioFeatureExtractor.extract_features(signal, sample_rate)
+            del signal
+            template_embedding = voice_auth_engine.extract_embedding(feats["log_mel_80"])
+        except Exception as emb_err:
+            logger.error(f"[VOICE ENROLLMENT] Speaker embedding extraction failed for '{user_id}': {emb_err}", exc_info=True)
+            return {
+                "success": False,
+                "error_code": "EMBEDDING_FAILED",
+                "message": "Failed to extract speaker embedding from audio recording."
+            }
+
+        emb_arr = np.asarray(template_embedding, dtype=np.float32).flatten()
+        if emb_arr.shape != (192,) or not np.all(np.isfinite(emb_arr)):
+            return {
+                "success": False,
+                "error_code": "EMBEDDING_FAILED",
+                "message": "Generated speaker embedding failed validation checks."
+            }
+
+        # 6. Encrypt and save template, then verify database persistence
+        template_record = {
+            "model_name": "SpeechBrain_ECAPA_TDNN",
+            "model_version": "SpeechBrain_ECAPA_VoxCeleb_v2",
+            "embedding_dim": 192,
+            "embedding": emb_arr.tolist(),
+            "sample_count": 1,
+            "total_submitted": 1,
+            "enrollment_mode": "NATURAL_SPEECH",
+            "duration_sec": round(raw_duration, 2),
+            "status": "ACTIVE"
+        }
+
+        try:
+            template_id = await VoiceTemplateRepository.save_template(user_id, template_record)
+            persisted = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+        except Exception as persist_err:
+            logger.error("Voice template database write failed for user '%s': %s", user_id, persist_err, exc_info=True)
+            if existing_template:
+                try:
+                    await VoiceTemplateRepository.restore_template(user_id, existing_template)
+                except Exception:
+                    pass
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Unable to save encrypted voice template to database. Any previous valid template has been preserved."
+            }
+
+        if not persisted or persisted.get("template_id") != template_id or "encrypted_template" not in persisted or "embedding" in persisted:
+            logger.error("Voice template persistence verification failed for user '%s'. Rolling back.", user_id)
+            if existing_template:
+                await VoiceTemplateRepository.restore_template(user_id, existing_template)
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Voice template could not be confirmed in secure storage. Any previous valid template has been preserved."
+            }
+
+        elapsed_ms = round((time.time() - start_time) * 1000, 2)
+        return {
+            "success": True,
+            "status": "VOICE_ENROLLMENT_COMPLETE",
+            "enrolled": True,
+            "persisted": True,
+            "user_id": user_id,
+            "template_id": template_id,
+            "model_name": "SpeechBrain_ECAPA_TDNN",
+            "embedding_dim": 192,
+            "duration_sec": round(raw_duration, 2),
+            "speech_duration_sec": round(speech_duration, 2),
+            "audio_quality": quality_audit,
+            "processing_time_ms": elapsed_ms,
+            "message": f"Voice profile successfully enrolled and encrypted for user '{user_id}' ({raw_duration:.1f}s natural speech)."
         }
 
     @classmethod
@@ -390,6 +760,7 @@ class VoiceService:
                 "message": f"Template aggregation produced unexpected dimension {len(template_embedding)}, expected 192.",
             }
 
+        existing_template = await VoiceTemplateRepository.get_template_by_user_id(user_id)
         template_record = {
             "model_name": "SpeechBrain_ECAPA_TDNN",
             "model_version": "SpeechBrain_ECAPA_VoxCeleb_v2",
@@ -399,7 +770,31 @@ class VoiceService:
             "total_submitted": total_samples,
             "status": "ACTIVE"
         }
-        template_id = await VoiceTemplateRepository.save_template(user_id, template_record)
+        try:
+            template_id = await VoiceTemplateRepository.save_template(user_id, template_record)
+            persisted = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+        except Exception as persist_err:
+            logger.error("Incremental voice template save failed for user '%s': %s", user_id, persist_err, exc_info=True)
+            if existing_template:
+                try:
+                    await VoiceTemplateRepository.restore_template(user_id, existing_template)
+                except Exception:
+                    pass
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Unable to save encrypted voice template to database. Any previous valid template has been preserved."
+            }
+
+        if not persisted or persisted.get("template_id") != template_id or "encrypted_template" not in persisted or "embedding" in persisted:
+            if existing_template:
+                await VoiceTemplateRepository.restore_template(user_id, existing_template)
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Voice template could not be confirmed in secure storage. Any previous valid template has been preserved."
+            }
+
         del _active_enrollment_sessions[session_key]
 
         return {
@@ -409,6 +804,7 @@ class VoiceService:
             "total_samples": total_samples,
             "template_id": template_id,
             "enrolled": True,
+            "persisted": True,
             "message": f"Voice profile successfully enrolled for user '{user_id}' ({total_samples} samples)."
         }
 
@@ -541,7 +937,7 @@ class VoiceService:
             ch_phrase = session_doc.get("challenge_phrase")
             res["challenge_phrase"] = ch_phrase
             res["session_id"] = session_id
-            
+
             decoded_sig = res.get("decoded_signal")
             if decoded_sig is not None and ch_phrase:
                 try:

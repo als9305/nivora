@@ -1,12 +1,12 @@
 {
-  "timestamp": "2026-09-19 23:53:12",
+  "timestamp": "2026-11-29 12:27:56",
   "module": "Module 3 \u2014 Face Liveness & Anti-Spoofing",
   "dataset_split": {
     "dev_genuine_count": 3,
-    "dev_spoof_count": 6,
+    "dev_spoof_count": 8,
     "test_genuine_count": 3,
-    "test_spoof_count": 12,
-    "total_samples": 24
+    "test_spoof_count": 16,
+    "total_samples": 30
   },
   "threshold_calibration": {
     "calibrated_threshold": 0.5,
@@ -14,10 +14,10 @@
     "sweep": [
       {
         "threshold": 0.1,
-        "apcer": 0.1667,
+        "apcer": 0.0,
         "bpcer": 0.0,
-        "acer": 0.0833,
-        "accuracy": 0.8889
+        "acer": 0.0,
+        "accuracy": 1.0
       },
       {
         "threshold": 0.2,
@@ -71,82 +71,98 @@
     ]
   },
   "test_metrics": {
-    "apcer": 0.0,
-    "bpcer": 0.3333,
-    "acer": 0.1667,
-    "roc_auc": 0.8056,
-    "accuracy": 0.9333,
-    "precision": 1.0,
-    "recall": 0.6667,
-    "f1": 0.8,
+    "apcer": 0.125,
+    "bpcer": 0.6667,
+    "acer": 0.3958,
+    "roc_auc": 0.6771,
+    "accuracy": 0.7895,
+    "precision": 0.3333,
+    "recall": 0.3333,
+    "f1": 0.3333,
     "confusion_matrix": [
       [
-        12,
-        0
+        14,
+        2
       ],
       [
-        1,
-        2
+        2,
+        1
       ]
     ],
-    "avg_latency_ms": 505.52
+    "avg_latency_ms": 1131.69
   },
   "attack_breakdown": {
     "PRINTED_PHOTO": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.1866,
-      "score_min": 0.1629,
-      "score_max": 0.1986
+      "acer": 0.3333,
+      "avg_score": 0.0649,
+      "score_min": 0.0035,
+      "score_max": 0.177
     },
     "SCREEN_PHOTO": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.1492,
-      "score_min": 0.0011,
-      "score_max": 0.1986
+      "acer": 0.3333,
+      "avg_score": 0.0032,
+      "score_min": 0.0018,
+      "score_max": 0.0057
     },
     "SCREEN_VIDEO_REPLAY": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.0014,
-      "score_min": 0.0014,
-      "score_max": 0.0014
+      "acer": 0.3333,
+      "avg_score": 0.054,
+      "score_min": 0.0273,
+      "score_max": 0.112
+    },
+    "3D_MASK": {
+      "count": 4,
+      "apcer": 0.5,
+      "acer": 0.5833,
+      "avg_score": 0.4184,
+      "score_min": 0.0322,
+      "score_max": 0.7642
     }
   },
   "score_distributions": {
     "genuine_live": {
       "count": 3,
-      "mean": 0.596,
-      "min": 0.0247,
-      "max": 0.9915
+      "mean": 0.296,
+      "min": 0.0141,
+      "max": 0.7642
     },
     "printed_photo": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.1866,
-      "score_min": 0.1629,
-      "score_max": 0.1986
+      "acer": 0.3333,
+      "avg_score": 0.0649,
+      "score_min": 0.0035,
+      "score_max": 0.177
     },
     "screen_photo": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.1492,
-      "score_min": 0.0011,
-      "score_max": 0.1986
+      "acer": 0.3333,
+      "avg_score": 0.0032,
+      "score_min": 0.0018,
+      "score_max": 0.0057
     },
     "screen_video": {
       "count": 4,
       "apcer": 0.0,
-      "acer": 0.1667,
-      "avg_score": 0.0014,
-      "score_min": 0.0014,
-      "score_max": 0.0014
+      "acer": 0.3333,
+      "avg_score": 0.054,
+      "score_min": 0.0273,
+      "score_max": 0.112
+    },
+    "mask_3d": {
+      "count": 4,
+      "apcer": 0.5,
+      "acer": 0.5833,
+      "avg_score": 0.4184,
+      "score_min": 0.0322,
+      "score_max": 0.7642
     }
   }
 }

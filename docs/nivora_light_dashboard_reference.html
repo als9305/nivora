@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nivora Security Command Center - Light Theme</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js for 3D Biometric Node -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: { 50: '#eff6ff', 600: '#2563eb', 700: '#1d4ed8' }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased flex flex-col h-screen overflow-hidden">
+
+    <!-- TOP TOOLBAR -->
+    <header class="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0 z-20 shadow-sm">
+        <div class="flex items-center gap-3">
+            <div class="w-7 h-7 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-xs">N</div>
+            <span class="text-sm font-semibold text-slate-900">Nivora Light Dashboard</span>
+        </div>
+        <div class="flex items-center gap-3">
+            <div class="bg-slate-100 p-1 rounded-lg flex items-center gap-1 border border-slate-200 text-xs font-medium">
+                <button class="px-3 py-1 rounded-md bg-white shadow-sm text-slate-900 font-semibold">Preview</button>
+                <button class="px-3 py-1 rounded-md text-slate-600 hover:text-slate-900 transition">Code</button>
+            </div>
+            <button class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition shadow-sm">Export</button>
+        </div>
+    </header>
+
+    <!-- MAIN APP LAYOUT -->
+    <div class="flex-1 flex overflow-hidden">
+
+        <!-- SIDEBAR -->
+        <aside class="w-64 bg-white border-r border-slate-200 flex flex-col justify-between hidden md:flex shrink-0">
+            <div>
+                <div class="h-16 flex items-center px-6 border-b border-slate-100 gap-2">
+                    <span class="text-sm font-bold tracking-tight text-slate-900">Nivora</span>
+                    <span class="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full font-semibold border border-blue-100">v2.5</span>
+                </div>
+                <nav class="p-4 space-y-1">
+                    <a href="#" class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium bg-blue-50 text-blue-700">Overview</a>
+                    <a href="#" class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition">Live Verification</a>
+                    <a href="#" class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition">Audit Logs</a>
+                    <a href="#" class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition">Deepfake Analytics</a>
+                    <a href="#" class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition">Settings</a>
+                </nav>
+            </div>
+            <div class="p-4 border-t border-slate-100 flex items-center gap-3">
+                <div class="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center font-semibold text-xs text-slate-700">A</div>
+                <div class="overflow-hidden">
+                    <p class="text-xs font-medium text-slate-900 truncate">Anirudh Lakshmisekar</p>
+                    <p class="text-[10px] text-slate-500 truncate">Security Operator</p>
+                </div>
+            </div>
+        </aside>
+
+        <!-- DASHBOARD CONTENT AREA -->
+        <div class="flex-1 flex flex-col h-full overflow-y-auto">
+
+            <!-- SECTION HEADER -->
+            <div class="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0">
+                <h1 class="text-base font-semibold text-slate-900">Security & Authentication Overview</h1>
+                <div class="flex items-center gap-3">
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Node Cluster: Operational
+                    </span>
+                </div>
+            </div>
+
+            <!-- SCROLLABLE DASHBOARD -->
+            <main class="p-6 space-y-6">
+
+                <!-- METRICS GRID -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden">
+                        <p class="text-xs font-medium text-slate-500">Total Requests (24h)</p>
+                        <p class="text-2xl font-bold text-slate-900 mt-1">12,842</p>
+                        <span class="text-xs text-emerald-600 font-medium mt-2 inline-block">+4.2% from last hour</span>
+                    </div>
+                    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden">
+                        <p class="text-xs font-medium text-slate-500">Deepfakes Blocked</p>
+                        <p class="text-2xl font-bold text-slate-900 mt-1">384</p>
+                        <span class="text-xs text-rose-600 font-medium mt-2 inline-block">High confidence catches</span>
+                    </div>
+                    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden">
+                        <p class="text-xs font-medium text-slate-500">Avg Liveness Latency</p>
+                        <p class="text-2xl font-bold text-slate-900 mt-1">142ms</p>
+                        <span class="text-xs text-slate-600 font-medium mt-2 inline-block">Optimal performance</span>
+                    </div>
+                    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden">
+                        <p class="text-xs font-medium text-slate-500">Active User Sessions</p>
+                        <p class="text-2xl font-bold text-slate-900 mt-1">1,219</p>
+                        <span class="text-xs text-blue-600 font-medium mt-2 inline-block">Stable node cluster</span>
+                    </div>
+                </div>
+
+                <!-- 3D BIOMETRIC NODE PREVIEW CONTAINER -->
+                <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 flex flex-col md:flex-row items-center justify-between gap-6">
+                    <div class="max-w-md">
+                        <h3 class="text-sm font-semibold text-slate-900">Zero-Trust Cryptographic Core</h3>
+                        <p class="text-xs text-slate-500 mt-1">Real-time visualization of multi-modal liveness vectors, facial embedding verification, and neural deepfake mitigation paths.</p>
+                        <div class="mt-4 flex items-center gap-3">
+                            <span class="px-2.5 py-1 bg-blue-50 text-blue-700 rounded text-xs font-medium border border-blue-100">AES-256 Active</span>
+                            <span class="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded text-xs font-medium border border-emerald-100">Zero Packet Loss</span>
+                        </div>
+                    </div>
+                    <div id="canvas-container" class="w-full md:w-80 h-48 rounded-lg bg-slate-900 relative overflow-hidden shadow-inner"></div>
+                </div>
+
+                <!-- AUDIT TABLE -->
+                <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                        <h3 class="text-sm font-semibold text-slate-900">Recent Verification Audit Logs</h3>
+                        <button class="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition shadow-sm">View All Logs</button>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-sm">
+                            <thead>
+                                <tr class="bg-slate-50/70 text-slate-500 border-b border-slate-200 text-xs uppercase tracking-wider">
+                                    <th class="px-6 py-3 font-medium">Session ID</th>
+                                    <th class="px-6 py-3 font-medium">Modality</th>
+                                    <th class="px-6 py-3 font-medium">Risk Score</th>
+                                    <th class="px-6 py-3 font-medium">Status</th>
+                                    <th class="px-6 py-3 font-medium text-right">Timestamp</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 text-slate-700">
+                                <tr class="hover:bg-slate-50/50 transition">
+                                    <td class="px-6 py-3.5 font-mono text-xs text-slate-600">#sess_9821a</td>
+                                    <td class="px-6 py-3.5">Multimodal (Face + Voice)</td>
+                                    <td class="px-6 py-3.5"><span class="text-emerald-600 font-medium">0.02 (Low)</span></td>
+                                    <td class="px-6 py-3.5"><span class="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">Passed</span></td>
+                                    <td class="px-6 py-3.5 text-right text-xs text-slate-500">2 mins ago</td>
+                                </tr>
+                                <tr class="hover:bg-slate-50/50 transition">
+                                    <td class="px-6 py-3.5 font-mono text-xs text-slate-600">#sess_9820b</td>
+                                    <td class="px-6 py-3.5">Facial Liveness</td>
+                                    <td class="px-6 py-3.5"><span class="text-rose-600 font-medium">0.94 (High)</span></td>
+                                    <td class="px-6 py-3.5"><span class="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Rejected</span></td>
+                                    <td class="px-6 py-3.5 text-right text-xs text-slate-500">7 mins ago</td>
+                                </tr>
+                                <tr class="hover:bg-slate-50/50 transition">
+                                    <td class="px-6 py-3.5 font-mono text-xs text-slate-600">#sess_9819c</td>
+                                    <td class="px-6 py-3.5">Voice Biometrics</td>
+                                    <td class="px-6 py-3.5"><span class="text-emerald-600 font-medium">0.05 (Low)</span></td>
+                                    <td class="px-6 py-3.5"><span class="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">Passed</span></td>
+                                    <td class="px-6 py-3.5 text-right text-xs text-slate-500">14 mins ago</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </main>
+        </div>
+    </div>
+
+    <!-- THREE.JS 3D SHIELD ANIMATION SCRIPT -->
+    <script>
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        // Rotating Secure Core Geometry
+        const geometry = new THREE.IcosahedronGeometry(1.4, 2);
+        const material = new THREE.MeshBasicMaterial({
+            color: 0x2563eb,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.85
+        });
+        const sphere = new THREE.Mesh(geometry, material);
+        scene.add(sphere);
+
+        // Inner glowing core
+        const innerGeo = new THREE.SphereGeometry(0.7, 16, 16);
+        const innerMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.5 });
+        const innerSphere = new THREE.Mesh(innerGeo, innerMat);
+        scene.add(innerSphere);
+
+        camera.position.z = 3.5;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            sphere.rotation.x += 0.005;
+            sphere.rotation.y += 0.008;
+            innerSphere.rotation.y -= 0.01;
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        });
+    </script>
+</body>
+</html>

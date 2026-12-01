@@ -1,9 +1,9 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ShieldCheck, ShieldAlert, Camera, Mic, CheckCircle2, XCircle,
   RefreshCw, Loader2, Lock, ChevronDown, ChevronUp,
-  AlertTriangle, Square, UserPlus, Activity, Clock, ArrowRight, FileText,
+  AlertTriangle, Square, UserPlus, Activity, Clock, ArrowRight, FileText, ExternalLink,
 } from 'lucide-react';
 
 import { useWebcam } from '../hooks/useWebcam';
@@ -15,9 +15,13 @@ import {
   verifyVoiceSession,
   analyzeVideoFrames,
   authenticateMultimodalApi,
+  startAuthSession,
+  getAuthSessionStatus,
+  restartAuthSession,
 } from '../services/api';
 import { DeveloperDiagnostics } from './DeveloperDiagnostics';
 import { useAuth } from '../auth/AuthContext';
+import { ThemeToggle } from './ThemeToggle';
 
 // ─── Challenge pool ─────────────────────────────────────────────────────────
 const LIVENESS_CHALLENGES = [
@@ -52,7 +56,7 @@ const MODULE_DEFS = [
   { num: '02', id: 'LIVENESS',label: 'Face Liveness Detection' },
   { num: '03', id: 'VOICE',   label: 'Voice Identity' },
   { num: '04', id: 'DQ',      label: 'Deepfake Detection' },
-  { num: '05', id: 'FUSION',  label: 'Final Verification' },
+  { num: '05', id: 'FUSION',  label: 'Adaptive Security Gateway' },
 ];
 
 // ─── Status helpers ──────────────────────────────────────────────────────────
@@ -65,22 +69,22 @@ function modStatus(result) {
 }
 
 function statusColor(s) {
-  if (s === 'done') return '#34d399';
-  if (s === 'current') return '#60a5fa';
-  if (s === 'failed') return '#f87171';
-  return '#374151';
+  if (s === 'done') return '#059669';
+  if (s === 'current') return '#2563eb';
+  if (s === 'failed') return '#e11d48';
+  return '#94a3b8';
 }
 function statusBg(s) {
-  if (s === 'done') return 'rgba(52,211,153,0.06)';
-  if (s === 'current') return 'rgba(96,165,250,0.06)';
-  if (s === 'failed') return 'rgba(248,113,113,0.06)';
-  return 'transparent';
+  if (s === 'done') return 'rgba(5, 150, 105, 0.06)';
+  if (s === 'current') return 'rgba(37, 99, 235, 0.06)';
+  if (s === 'failed') return 'rgba(225, 29, 72, 0.06)';
+  return '#ffffff';
 }
 function statusBorder(s) {
-  if (s === 'done') return 'rgba(52,211,153,0.25)';
-  if (s === 'current') return 'rgba(96,165,250,0.35)';
-  if (s === 'failed') return 'rgba(248,113,113,0.25)';
-  return '#1f293d';
+  if (s === 'done') return 'rgba(5, 150, 105, 0.28)';
+  if (s === 'current') return 'rgba(37, 99, 235, 0.4)';
+  if (s === 'failed') return 'rgba(225, 29, 72, 0.28)';
+  return '#e2e8f0';
 }
 function statusIcon(s, result) {
   if (s === 'done') return '✓';
@@ -240,10 +244,10 @@ function DetailRow({ label, value, highlight, accent }) {
       justifyContent: 'space-between',
       alignItems: 'baseline',
       gap: 12,
-      padding: '3px 0',
-      borderBottom: '1px solid #1a2035',
+      padding: '4px 0',
+      borderBottom: '1px solid #f1f5f9',
     }}>
-      <span style={{ color: '#6b7280', fontSize: 11, fontFamily: 'monospace', flexShrink: 0 }}>{label}</span>
+      <span style={{ color: '#64748b', fontSize: 11, fontFamily: 'monospace', flexShrink: 0 }}>{label}</span>
       <span
         className={`status-badge-${statusType}`}
         style={{
@@ -266,21 +270,21 @@ function DiagPanel({ title, badge, children }) {
   return (
     <div style={{
       padding: '10px 12px 8px', marginTop: 4,
-      background: '#0c1017', border: '1px solid rgba(96,165,250,0.2)',
+      background: '#f8fafc', border: '1px solid #e2e8f0',
       borderRadius: 8, maxHeight: 320, overflowY: 'auto',
     }}>
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        borderBottom: '1px solid #1f293d', paddingBottom: 6, marginBottom: 6,
+        borderBottom: '1px solid #e2e8f0', paddingBottom: 6, marginBottom: 6,
       }}>
-        <span style={{ color: '#60a5fa', fontSize: 10, fontWeight: 700, fontFamily: 'monospace', letterSpacing: 0.5 }}>
+        <span style={{ color: '#2563eb', fontSize: 10, fontWeight: 700, fontFamily: 'monospace', letterSpacing: 0.5 }}>
           ◉ {title}
         </span>
         {badge && (
           <span style={{
             fontSize: 9, padding: '1px 6px', borderRadius: 4,
-            background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.25)',
-            color: '#60a5fa', fontFamily: 'monospace', fontWeight: 700,
+            background: 'rgba(37,99,235,0.08)', border: '1px solid rgba(37,99,235,0.2)',
+            color: '#2563eb', fontFamily: 'monospace', fontWeight: 700,
           }}>{badge}</span>
         )}
       </div>
@@ -554,7 +558,7 @@ function FinalVerificationResult({
   const rawConfidence = raw.overall_confidence ?? report.overall_confidence;
   const confidencePercent = typeof rawConfidence === 'number'
     ? Math.max(0, Math.min(100, Math.round(rawConfidence * 100)))
-    : (isSuccess ? 98 : null);
+    : null;
 
   // Authoritative Decisions & Metadata
   const authorization = report.authorization || raw.decision || (isSuccess ? 'ALLOW' : 'DENY');
@@ -562,9 +566,9 @@ function FinalVerificationResult({
   const assuranceLevel = report.assurance_level || (isSuccess ? 'HIGH' : 'LOW');
   const processingTimeMs = raw.processing_time_ms != null ? Math.round(raw.processing_time_ms) : null;
 
-  const authColor = isSuccess ? '#34d399' : '#f87171';
-  const riskColor = riskLevel === 'LOW' ? '#34d399' : (riskLevel === 'MEDIUM' ? '#fbbf24' : '#f87171');
-  const assuranceColor = isSuccess ? '#38bdf8' : '#f87171';
+  const authColor = isSuccess ? '#059669' : '#e11d48';
+  const riskColor = riskLevel === 'LOW' ? '#059669' : (riskLevel === 'MEDIUM' ? '#d97706' : '#e11d48');
+  const assuranceColor = isSuccess ? '#2563eb' : '#e11d48';
 
   // Individual biometric gate verdicts
   const faceV = verdicts?.face;
@@ -612,11 +616,11 @@ function FinalVerificationResult({
     {
       num: '05',
       id: 'FUSION',
-      name: 'Final Verification',
+      name: 'Nivora Adaptive Security Gateway',
       success: isSuccess,
       status: isSuccess ? 'ALLOW' : (fusionResult?.statusType || 'REJECTED'),
       metric: confidencePercent != null ? `Confidence: ${confidencePercent}%` : 'Multi-Factor Policy',
-      subtext: 'Server-authoritative Bayesian multi-evidence fusion'
+      subtext: 'Dynamic policy enforcement, risk scoring & PQC signed assertion'
     },
   ];
 
@@ -632,9 +636,9 @@ function FinalVerificationResult({
     return threshold != null ? Number(threshold).toFixed(4) : 'N/A';
   };
 
-  const cardBg = 'linear-gradient(145deg, rgba(16,29,48,0.78), rgba(9,13,22,0.92))';
-  const subcardBg = 'rgba(12,17,26,0.72)';
-  const borderColor = 'rgba(96,165,250,0.18)';
+  const cardBg = 'var(--nv-surface)';
+  const subcardBg = 'var(--nv-surface-raised)';
+  const borderColor = 'var(--nv-border)';
 
   return (
     <div style={{
@@ -642,9 +646,10 @@ function FinalVerificationResult({
       margin: '0 auto',
       padding: '28px 24px',
       borderRadius: 18,
-      border: `1px solid ${isSuccess ? 'rgba(52,211,153,0.25)' : 'rgba(248,113,113,0.25)'}`,
+      border: `1px solid ${isSuccess ? 'rgba(5,150,105,0.28)' : 'rgba(225,29,72,0.28)'}`,
       background: cardBg,
-      boxShadow: '0 26px 90px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05)',
+      color: 'var(--nv-text)',
+      boxShadow: '0 10px 40px rgba(0,0,0,0.06)',
       display: 'flex',
       flexDirection: 'column',
       gap: 20,
@@ -652,21 +657,21 @@ function FinalVerificationResult({
       {/* ── Top Bar ── */}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.06)',
+        paddingBottom: 12, borderBottom: '1px solid var(--nv-border)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <div style={{
             width: 8, height: 8, borderRadius: '50%',
             background: authColor, boxShadow: `0 0 10px ${authColor}`,
           }} />
-          <span style={{ color: '#94a3b8', fontSize: 11, fontFamily: 'monospace', fontWeight: 700, letterSpacing: 1.5 }}>
+          <span style={{ color: 'var(--nv-text-muted, #64748b)', fontSize: 11, fontFamily: 'monospace', fontWeight: 700, letterSpacing: 1.5 }}>
             AUTHENTICATION COMPLETE
           </span>
         </div>
         <span style={{
           color: authColor, fontSize: 11, fontFamily: 'monospace', fontWeight: 700,
-          background: isSuccess ? 'rgba(52,211,153,0.1)' : 'rgba(248,113,113,0.1)',
-          border: `1px solid ${isSuccess ? 'rgba(52,211,153,0.3)' : 'rgba(248,113,113,0.3)'}`,
+          background: isSuccess ? 'rgba(5,150,105,0.08)' : 'rgba(225,29,72,0.08)',
+          border: `1px solid ${isSuccess ? 'rgba(5,150,105,0.25)' : 'rgba(225,29,72,0.25)'}`,
           padding: '2px 10px', borderRadius: 999,
         }}>
           {isSuccess ? '● VERIFIED SESSION' : '● ACCESS DENIED'}
@@ -681,38 +686,38 @@ function FinalVerificationResult({
         <div style={{
           width: 76, height: 76, borderRadius: '50%',
           background: isSuccess
-            ? 'radial-gradient(circle, rgba(52,211,153,0.2) 0%, rgba(52,211,153,0.05) 70%)'
-            : 'radial-gradient(circle, rgba(248,113,113,0.2) 0%, rgba(248,113,113,0.05) 70%)',
-          border: `2px solid ${isSuccess ? 'rgba(52,211,153,0.6)' : 'rgba(248,113,113,0.6)'}`,
+            ? 'radial-gradient(circle, rgba(5,150,105,0.15) 0%, rgba(5,150,105,0.02) 70%)'
+            : 'radial-gradient(circle, rgba(225,29,72,0.15) 0%, rgba(225,29,72,0.02) 70%)',
+          border: `2px solid ${isSuccess ? 'rgba(5,150,105,0.5)' : 'rgba(225,29,72,0.5)'}`,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           boxShadow: isSuccess
-            ? '0 0 36px rgba(52,211,153,0.25), inset 0 0 16px rgba(52,211,153,0.12)'
-            : '0 0 36px rgba(248,113,113,0.25), inset 0 0 16px rgba(248,113,113,0.12)',
+            ? '0 0 24px rgba(5,150,105,0.15)'
+            : '0 0 24px rgba(225,29,72,0.15)',
         }}>
-          {isSuccess ? <CheckCircle2 size={38} color="#34d399" /> : <ShieldAlert size={38} color="#f87171" />}
+          {isSuccess ? <CheckCircle2 size={38} color="#059669" /> : <ShieldAlert size={38} color="#e11d48" />}
         </div>
 
         <div style={{
           display: 'inline-flex', alignItems: 'center', gap: 6,
           padding: '4px 14px', borderRadius: 999,
-          background: isSuccess ? 'rgba(52,211,153,0.1)' : 'rgba(248,113,113,0.1)',
-          border: `1px solid ${isSuccess ? 'rgba(52,211,153,0.3)' : 'rgba(248,113,113,0.3)'}`,
+          background: isSuccess ? 'rgba(5,150,105,0.08)' : 'rgba(225,29,72,0.08)',
+          border: `1px solid ${isSuccess ? 'rgba(5,150,105,0.25)' : 'rgba(225,29,72,0.25)'}`,
           color: authColor, fontSize: 11, fontWeight: 700, fontFamily: 'monospace',
           letterSpacing: 1.5, textTransform: 'uppercase',
         }}>
-          <span style={{ width: 6, height: 6, borderRadius: '50%', background: authColor, boxShadow: `0 0 8px ${authColor}` }} />
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: authColor }} />
           AUTHORIZATION STATUS: {authorization}
         </div>
 
         <div style={{
           fontSize: 24, fontWeight: 900, fontFamily: 'monospace',
-          color: '#ffffff', letterSpacing: 3, textTransform: 'uppercase',
+          color: '#0f172a', letterSpacing: 2, textTransform: 'uppercase',
         }}>
           {isSuccess ? 'AUTHENTICATED' : 'AUTHENTICATION REJECTED'}
         </div>
 
         <div style={{
-          fontSize: 13, color: '#94a3b8', maxWidth: 560,
+          fontSize: 13, color: '#475569', maxWidth: 560,
           lineHeight: 1.5, fontFamily: 'monospace',
         }}>
           {isSuccess
@@ -729,11 +734,11 @@ function FinalVerificationResult({
         {/* Card 1: Authorization */}
         <div style={{
           padding: '12px 14px', borderRadius: 10,
-          background: subcardBg, border: `1px solid ${isSuccess ? 'rgba(52,211,153,0.2)' : 'rgba(248,113,113,0.2)'}`,
+          background: subcardBg, border: `1px solid ${isSuccess ? 'rgba(5,150,105,0.25)' : 'rgba(225,29,72,0.25)'}`,
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b' }}>
             <span style={{ fontSize: 9, fontFamily: 'monospace', letterSpacing: 0.8, textTransform: 'uppercase' }}>AUTHORIZATION</span>
-            {isSuccess ? <ShieldCheck size={14} color="#34d399" /> : <ShieldAlert size={14} color="#f87171" />}
+            {isSuccess ? <ShieldCheck size={14} color="#059669" /> : <ShieldAlert size={14} color="#e11d48" />}
           </div>
           <div style={{ fontSize: 18, fontWeight: 800, fontFamily: 'monospace', color: authColor, marginTop: 4 }}>
             {authorization}
@@ -746,7 +751,7 @@ function FinalVerificationResult({
         {/* Card 2: Risk Level */}
         <div style={{
           padding: '12px 14px', borderRadius: 10,
-          background: subcardBg, border: `1px solid ${riskColor}33`,
+          background: subcardBg, border: `1px solid ${borderColor}`,
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b' }}>
             <span style={{ fontSize: 9, fontFamily: 'monospace', letterSpacing: 0.8, textTransform: 'uppercase' }}>RISK LEVEL</span>
@@ -763,7 +768,7 @@ function FinalVerificationResult({
         {/* Card 3: Assurance */}
         <div style={{
           padding: '12px 14px', borderRadius: 10,
-          background: subcardBg, border: `1px solid ${assuranceColor}33`,
+          background: subcardBg, border: `1px solid ${borderColor}`,
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b' }}>
             <span style={{ fontSize: 9, fontFamily: 'monospace', letterSpacing: 0.8, textTransform: 'uppercase' }}>ASSURANCE</span>
@@ -773,20 +778,20 @@ function FinalVerificationResult({
             {assuranceLevel}
           </div>
           <div style={{ fontSize: 10, color: '#64748b', marginTop: 2, fontFamily: 'monospace' }}>
-            Confidence Level
+            Assurance Tier
           </div>
         </div>
 
         {/* Card 4: Processing Time */}
         <div style={{
           padding: '12px 14px', borderRadius: 10,
-          background: subcardBg, border: '1px solid rgba(167,139,250,0.2)',
+          background: subcardBg, border: `1px solid ${borderColor}`,
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#64748b' }}>
-            <span style={{ fontSize: 9, fontFamily: 'monospace', letterSpacing: 0.8, textTransform: 'uppercase' }}>PROCESSING TIME</span>
-            <Clock size={14} color="#a78bfa" />
+            <span style={{ fontSize: 9, fontFamily: 'monospace', letterSpacing: 0.8, textTransform: 'uppercase' }}>LATENCY</span>
+            <Clock size={14} color="#6366f1" />
           </div>
-          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: 'monospace', color: '#a78bfa', marginTop: 4 }}>
+          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: 'monospace', color: '#6366f1', marginTop: 4 }}>
             {processingTimeMs != null ? `${processingTimeMs} ms` : 'N/A'}
           </div>
           <div style={{ fontSize: 10, color: '#64748b', marginTop: 2, fontFamily: 'monospace' }}>
@@ -794,6 +799,63 @@ function FinalVerificationResult({
           </div>
         </div>
       </div>
+
+      {/* ── External Application Integration Callback Attestation ── */}
+      {Boolean(raw.integration_transaction_id || raw.callback_url || raw.client_app_id) && (
+        <div style={{
+          background: '#eff6ff',
+          border: '1px solid #bfdbfe',
+          borderRadius: 12,
+          padding: '16px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ShieldCheck size={16} color="#2563eb" />
+              <span style={{ fontSize: 12, fontWeight: 700, fontFamily: 'monospace', color: '#1e40af' }}>
+                EXTERNAL APPLICATION INTEGRATION
+              </span>
+            </div>
+            <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#2563eb', fontWeight: 700, background: '#dbeafe', padding: '2px 8px', borderRadius: 4 }}>
+              SIGNED ATTESTATION
+            </span>
+          </div>
+          <div style={{ fontSize: 11, color: '#1e3a8a', fontFamily: 'monospace' }}>
+            This decision is cryptographic evidence generated for an authorized external application.
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '6px 12px' }}>
+            <DetailRow label="Transaction ID" value={raw.integration_transaction_id || 'N/A'} accent />
+            <DetailRow label="Client App ID" value={raw.client_app_id || 'REGISTERED_CLIENT'} />
+            <DetailRow label="Authorization Token" value={raw.signed_token ? `${raw.signed_token.slice(0, 18)}...` : 'ISSUED'} />
+            <DetailRow label="Callback Endpoint" value={raw.callback_url || 'REGISTERED_WEBHOOK'} />
+          </div>
+          {raw.callback_url && (
+            <div style={{ marginTop: 6 }}>
+              <a
+                href={`${raw.callback_url}${raw.callback_url.includes('?') ? '&' : '?'}status=${authorization}&token=${encodeURIComponent(raw.signed_token || '')}&request_id=${encodeURIComponent(raw.integration_transaction_id || '')}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '9px 18px',
+                  borderRadius: 8,
+                  background: '#2563eb',
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  fontFamily: 'monospace',
+                  textDecoration: 'none',
+                }}
+              >
+                <span>Return to External Application</span>
+                <ExternalLink size={14} />
+              </a>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── C. Verification Checklist & D. Confidence & Evidence ── */}
       <div style={{
@@ -805,11 +867,11 @@ function FinalVerificationResult({
           background: subcardBg, border: `1px solid ${borderColor}`,
           borderRadius: 12, padding: '16px', display: 'flex', flexDirection: 'column', gap: 10,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-            <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#93c5fd', letterSpacing: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid #e2e8f0' }}>
+            <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#1e293b', letterSpacing: 1 }}>
               VERIFICATION CHECKLIST (5 GATES)
             </span>
-            <span style={{ fontSize: 10, fontFamily: 'monospace', color: isSuccess ? '#34d399' : '#fbbf24', fontWeight: 700 }}>
+            <span style={{ fontSize: 10, fontFamily: 'monospace', color: isSuccess ? '#059669' : '#d97706', fontWeight: 700 }}>
               {passedGatesCount} / 5 PASSED
             </span>
           </div>
@@ -821,15 +883,15 @@ function FinalVerificationResult({
                 <div key={gate.id} style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                   padding: '8px 10px', borderRadius: 8,
-                  background: gDone ? 'rgba(52,211,153,0.03)' : 'rgba(248,113,113,0.04)',
-                  border: `1px solid ${gDone ? 'rgba(52,211,153,0.15)' : 'rgba(248,113,113,0.18)'}`,
+                  background: gDone ? 'rgba(5,150,105,0.04)' : 'rgba(225,29,72,0.04)',
+                  border: `1px solid ${gDone ? 'rgba(5,150,105,0.2)' : 'rgba(225,29,72,0.2)'}`,
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#64748b', fontWeight: 700 }}>
                       {gate.num}
                     </span>
                     <div>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9' }}>{gate.name}</div>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>{gate.name}</div>
                       <div style={{ fontSize: 10, fontFamily: 'monospace', color: '#64748b' }}>{gate.metric}</div>
                     </div>
                   </div>
@@ -837,13 +899,13 @@ function FinalVerificationResult({
                     <span style={{
                       fontSize: 10, fontFamily: 'monospace', fontWeight: 700,
                       padding: '2px 8px', borderRadius: 4,
-                      background: gDone ? 'rgba(52,211,153,0.12)' : 'rgba(248,113,113,0.12)',
-                      color: gDone ? '#34d399' : '#f87171',
-                      border: `1px solid ${gDone ? 'rgba(52,211,153,0.25)' : 'rgba(248,113,113,0.25)'}`,
+                      background: gDone ? 'rgba(5,150,105,0.1)' : 'rgba(225,29,72,0.1)',
+                      color: gDone ? '#059669' : '#e11d48',
+                      border: `1px solid ${gDone ? 'rgba(5,150,105,0.25)' : 'rgba(225,29,72,0.25)'}`,
                     }}>
                       {gate.status}
                     </span>
-                    {gDone ? <CheckCircle2 size={15} color="#34d399" /> : <XCircle size={15} color="#f87171" />}
+                    {gDone ? <CheckCircle2 size={15} color="#059669" /> : <XCircle size={15} color="#e11d48" />}
                   </div>
                 </div>
               );
@@ -859,17 +921,17 @@ function FinalVerificationResult({
           {/* Confidence Bar */}
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#93c5fd', letterSpacing: 1 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#1e293b', letterSpacing: 1 }}>
                 OVERALL CONFIDENCE
               </span>
-              <span style={{ fontSize: 14, fontWeight: 800, fontFamily: 'monospace', color: isSuccess ? '#34d399' : '#f87171' }}>
+              <span style={{ fontSize: 14, fontWeight: 800, fontFamily: 'monospace', color: isSuccess ? '#059669' : '#e11d48' }}>
                 {confidencePercent != null ? `${confidencePercent}%` : 'N/A'}
               </span>
             </div>
-            <div style={{ height: 8, borderRadius: 999, background: '#1e293b', overflow: 'hidden', padding: 1 }}>
+            <div style={{ height: 8, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden', padding: 1 }}>
               <div style={{
-                height: '100%', width: `${confidencePercent ?? 100}%`, borderRadius: 999,
-                background: isSuccess ? 'linear-gradient(90deg, #38bdf8, #34d399)' : 'linear-gradient(90deg, #f87171, #fbbf24)',
+                height: '100%', width: `${confidencePercent ?? 0}%`, borderRadius: 999,
+                background: isSuccess ? 'linear-gradient(90deg, #2563eb, #059669)' : 'linear-gradient(90deg, #e11d48, #d97706)',
                 transition: 'width 600ms ease-out',
               }} />
             </div>
@@ -885,30 +947,30 @@ function FinalVerificationResult({
               BIOMETRIC EVIDENCE TELEMETRY
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)' }}>
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: '1px solid #e2e8f0' }}>
                 <div style={{ color: '#64748b', fontSize: 9, fontFamily: 'monospace' }}>Face Similarity</div>
-                <div style={{ color: faceV?.success ? '#34d399' : '#94a3b8', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
+                <div style={{ color: faceV?.success ? '#059669' : '#64748b', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
                   {faceV?.similarity != null ? Number(faceV.similarity).toFixed(4) : (raw.face_identity?.similarity != null ? Number(raw.face_identity.similarity).toFixed(4) : 'MATCH')}
                 </div>
               </div>
 
-              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)' }}>
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: '1px solid #e2e8f0' }}>
                 <div style={{ color: '#64748b', fontSize: 9, fontFamily: 'monospace' }}>Liveness Score</div>
-                <div style={{ color: livenessV?.success ? '#34d399' : '#94a3b8', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
+                <div style={{ color: livenessV?.success ? '#059669' : '#64748b', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
                   {livenessV?.score != null ? Number(livenessV.score).toFixed(4) : (raw.face_liveness?.score != null ? Number(raw.face_liveness.score).toFixed(4) : 'LIVE')}
                 </div>
               </div>
 
-              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)' }}>
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: '1px solid #e2e8f0' }}>
                 <div style={{ color: '#64748b', fontSize: 9, fontFamily: 'monospace' }}>Speaker Sim</div>
-                <div style={{ color: voiceV?.success ? '#34d399' : '#94a3b8', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
+                <div style={{ color: voiceV?.success ? '#059669' : '#64748b', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
                   {voiceV?.similarity != null ? Number(voiceV.similarity).toFixed(4) : (raw.speaker_identity?.similarity != null ? Number(raw.speaker_identity.similarity).toFixed(4) : 'MATCH')}
                 </div>
               </div>
 
-              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)' }}>
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: '#ffffff', border: '1px solid #e2e8f0' }}>
                 <div style={{ color: '#64748b', fontSize: 9, fontFamily: 'monospace' }}>Deepfake Prob</div>
-                <div style={{ color: dqV?.success ? '#34d399' : '#94a3b8', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
+                <div style={{ color: dqV?.success ? '#059669' : '#64748b', fontSize: 12, fontWeight: 700, fontFamily: 'monospace', marginTop: 2 }}>
                   {dqV?.fakeProbability != null ? Number(dqV.fakeProbability).toFixed(4) : (raw.deepfake_detection?.fake_probability != null ? Number(raw.deepfake_detection.fake_probability).toFixed(4) : '0.000')}
                 </div>
               </div>
@@ -918,11 +980,11 @@ function FinalVerificationResult({
           {/* Security Assurance Badge */}
           <div style={{
             padding: '10px 12px', borderRadius: 8,
-            background: 'rgba(96,165,250,0.05)', border: '1px solid rgba(96,165,250,0.18)',
+            background: 'rgba(37,99,235,0.06)', border: '1px solid rgba(37,99,235,0.18)',
             display: 'flex', alignItems: 'center', gap: 10,
           }}>
-            <ShieldCheck size={18} color="#60a5fa" style={{ flexShrink: 0 }} />
-            <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace', lineHeight: 1.4 }}>
+            <ShieldCheck size={18} color="#2563eb" style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: 10, color: '#475569', fontFamily: 'monospace', lineHeight: 1.4 }}>
               Multi-factor cryptographic fusion confirmed zero presentation attacks across 5 biometric domains.
             </span>
           </div>
@@ -934,10 +996,10 @@ function FinalVerificationResult({
         background: subcardBg, border: `1px solid ${borderColor}`,
         borderRadius: 12, padding: '16px', display: 'flex', flexDirection: 'column', gap: 12,
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 8, borderBottom: '1px solid #e2e8f0' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FileText size={15} color="#60a5fa" />
-            <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#93c5fd', letterSpacing: 1 }}>
+            <FileText size={15} color="#2563eb" />
+            <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace', color: '#1e293b', letterSpacing: 1 }}>
               AUTHORIZATION &amp; POLICY REPORT
             </span>
           </div>
@@ -953,73 +1015,35 @@ function FinalVerificationResult({
           <DetailRow label="Assurance Level" value={assuranceLevel} highlight />
         </div>
 
-        {/* Decision Basis Row: Responsive two-column row with clear gap, text wrapping, and no overlap */}
-        <div className="decision-basis-container">
-          <span style={{ color: '#6b7280', fontSize: 11, fontFamily: 'monospace', fontWeight: 600, flexShrink: 0 }}>
+        {/* Decision Basis Row */}
+        <div className="decision-basis-container" style={{ padding: '8px 0', borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+          <span style={{ color: '#64748b', fontSize: 11, fontFamily: 'monospace', fontWeight: 600, flexShrink: 0 }}>
             Decision Basis
           </span>
           <span
-            className={isSuccess ? 'text-status-success' : 'text-status-failure'}
             style={{
-              color: isSuccess ? '#34d399' : '#f87171',
+              color: isSuccess ? '#059669' : '#e11d48',
               fontSize: 11,
               fontFamily: 'monospace',
               fontWeight: 600,
               whiteSpace: 'normal',
               wordBreak: 'break-word',
               lineHeight: 1.5,
+              textAlign: 'right',
             }}
           >
             {report.summary || raw.decision_reasons?.[0] || (isSuccess ? 'All 5 biometric & physical controls verified.' : 'Verification failed.')}
           </span>
         </div>
 
-        {/* Security Controls Table (if present in report) */}
-        {controls.length > 0 && (
-          <div style={{ marginTop: 4 }}>
-            <div style={{ fontSize: 10, color: '#93c5fd', fontFamily: 'monospace', fontWeight: 700, marginBottom: 6 }}>
-              SECURITY CONTROL EVALUATION MATRIX
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {controls.map(control => {
-                const statusType = getSemanticStatusType(control.status, { label: control.control });
-                const statusColor = getSemanticStatusColor(control.status, { label: control.control });
-                return (
-                  <div key={control.control} style={{
-                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                    padding: '6px 10px', borderRadius: 6, background: 'rgba(255,255,255,0.02)',
-                    border: '1px solid rgba(255,255,255,0.04)',
-                  }}>
-                    <div>
-                      <span style={{ color: '#e2e8f0', fontSize: 11, fontFamily: 'monospace', fontWeight: 600 }}>{control.control}</span>
-                      <span style={{ color: '#64748b', fontSize: 10, fontFamily: 'monospace', marginLeft: 10 }}>
-                        Observed: {typeof control.observed === 'number' ? control.observed.toFixed(4) : (control.observed || 'N/A')} · Threshold: {thresholdText(control.threshold)}
-                      </span>
-                    </div>
-                    <span
-                      className={`status-badge-${statusType}`}
-                      style={{
-                        fontSize: 10, fontFamily: 'monospace', fontWeight: 700,
-                        color: statusColor,
-                      }}
-                    >
-                      {control.status}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {/* Expandable Technical Telemetry Toggle */}
-        <div style={{ marginTop: 4, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
+        <div style={{ marginTop: 4, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
           <button
             onClick={() => setDetailsOpen(prev => !prev)}
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               width: '100%', background: 'transparent', border: 'none',
-              color: '#94a3b8', fontSize: 11, fontFamily: 'monospace', cursor: 'pointer',
+              color: '#64748b', fontSize: 11, fontFamily: 'monospace', cursor: 'pointer',
               padding: '4px 0',
             }}
           >
@@ -1027,7 +1051,7 @@ function FinalVerificationResult({
               <ChevronDown size={14} style={{ transform: detailsOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
               {detailsOpen ? 'Hide Full Technical Diagnostic Telemetry' : 'View Full Technical Diagnostic Telemetry'}
             </span>
-            <span style={{ color: '#60a5fa', fontSize: 10, fontWeight: 700 }}>
+            <span style={{ color: '#2563eb', fontSize: 10, fontWeight: 700 }}>
               {detailsOpen ? 'COLLAPSE' : 'EXPAND'}
             </span>
           </button>
@@ -1050,9 +1074,9 @@ function FinalVerificationResult({
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
               padding: '12px 32px', borderRadius: 10,
-              background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+              background: '#2563eb',
               color: '#ffffff', fontSize: 13, fontWeight: 700, fontFamily: 'monospace',
-              border: 'none', cursor: 'pointer', boxShadow: '0 8px 24px rgba(16,185,129,0.3)',
+              border: 'none', cursor: 'pointer', boxShadow: '0 4px 14px rgba(37,99,235,0.25)',
               transition: 'all 0.2s',
             }}
           >
@@ -1065,9 +1089,9 @@ function FinalVerificationResult({
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
               padding: '12px 32px', borderRadius: 10,
-              background: 'linear-gradient(135deg, #b45309 0%, #d97706 100%)',
+              background: '#e11d48',
               color: '#ffffff', fontSize: 13, fontWeight: 700, fontFamily: 'monospace',
-              border: 'none', cursor: 'pointer', boxShadow: '0 8px 24px rgba(217,119,6,0.3)',
+              border: 'none', cursor: 'pointer', boxShadow: '0 4px 14px rgba(225,29,72,0.25)',
               transition: 'all 0.2s',
             }}
           >
@@ -1080,8 +1104,8 @@ function FinalVerificationResult({
           style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
             padding: '12px 20px', borderRadius: 10,
-            background: 'rgba(255,255,255,0.04)', border: '1px solid #334155',
-            color: '#cbd5e1', fontSize: 12, fontWeight: 600, fontFamily: 'monospace',
+            background: '#ffffff', border: '1px solid #cbd5e1',
+            color: '#475569', fontSize: 12, fontWeight: 600, fontFamily: 'monospace',
             cursor: 'pointer', transition: 'all 0.2s',
           }}
         >
@@ -1109,24 +1133,24 @@ function ModuleCard({ def, result, expanded, onToggleDetails }) {
   return (
     <div style={{
       border: `1px solid ${statusBorder(s)}`,
-      background: s === 'idle' ? 'rgba(12,16,23,0.62)' : statusBg(s),
+      background: s === 'idle' ? 'var(--nv-surface)' : statusBg(s),
       borderRadius: 10,
-      padding: '11px 12px',
-      transition: 'all 0.2s', boxShadow: isCurrent ? '0 8px 26px rgba(59,130,246,0.08)' : 'none',
+      padding: '12px 14px',
+      transition: 'all 0.2s', boxShadow: isCurrent ? '0 4px 12px rgba(37,99,235,0.08)' : '0 1px 3px rgba(0,0,0,0.02)',
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ color: '#374151', fontSize: 10, fontFamily: 'monospace', fontWeight: 700, minWidth: 18 }}>{def.num}</span>
+        <span style={{ color: 'var(--nv-text-muted, #64748b)', fontSize: 11, fontFamily: 'monospace', fontWeight: 700, minWidth: 20 }}>{def.num}</span>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ color: '#e5e7eb', fontSize: 12, fontWeight: 600, lineHeight: 1.2 }}>{def.label}</div>
-          <div style={{ color: isCurrent ? '#60a5fa' : color, fontSize: 10, marginTop: 1, fontFamily: 'monospace' }}>
-            {isCurrent ? <span style={{ animation: 'pulse 2s infinite' }}>● Current</span> : sublabel}
+          <div style={{ color: 'var(--nv-text, #0f172a)', fontSize: 12, fontWeight: 700, lineHeight: 1.2 }}>{def.label}</div>
+          <div style={{ color: isCurrent ? '#2563eb' : color, fontSize: 11, marginTop: 2, fontFamily: 'monospace', fontWeight: isCurrent ? 700 : 500 }}>
+            {isCurrent ? <span style={{ animation: 'pulse 2s infinite' }}>● Running</span> : sublabel}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{
             color,
-            fontSize: 13,
-            fontWeight: 700,
+            fontSize: 14,
+            fontWeight: 800,
             fontFamily: 'monospace',
             animation: isCurrent ? 'pulse 2s infinite' : 'none',
           }}>{icon}</span>
@@ -1134,16 +1158,16 @@ function ModuleCard({ def, result, expanded, onToggleDetails }) {
             <button
               onClick={onToggleDetails}
               style={{
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid #1f293d',
-                borderRadius: 5,
-                color: '#9ca3af',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+                color: '#475569',
                 fontSize: 10,
-                padding: '2px 6px',
+                padding: '2px 8px',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
-                gap: 2,
+                gap: 3,
                 fontFamily: 'monospace',
               }}
               title={expanded ? 'Hide details' : 'View details'}
@@ -1155,7 +1179,7 @@ function ModuleCard({ def, result, expanded, onToggleDetails }) {
         </div>
       </div>
       {canExpand && expanded && (
-        <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #1a2035' }}>
+        <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #e2e8f0' }}>
           <ModuleDetails id={def.id} result={result} />
         </div>
       )}
@@ -1166,6 +1190,8 @@ function ModuleCard({ def, result, expanded, onToggleDetails }) {
 // ─── Main component ───────────────────────────────────────────────────────────
 export function MultimodalAuthConsole() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestId = searchParams.get('request_id');
   const webcam = useWebcam();
   const { user } = useAuth();
 
@@ -1184,6 +1210,12 @@ export function MultimodalAuthConsole() {
   const [error, setError]           = useState(null);
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+
+  // Server-controlled Authentication Attempt Timer
+  const [authSessionId, setAuthSessionId] = useState(null);
+  const [expiresAt, setExpiresAt] = useState(null);
+  const [remainingSeconds, setRemainingSeconds] = useState(300);
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   // Audio refs
   const micStreamRef    = useRef(null);
@@ -1204,6 +1236,99 @@ export function MultimodalAuthConsole() {
 
   const markCurrent = (key) =>
     setVerdicts(prev => ({ ...prev, [key]: { _current: true } }));
+
+  const formatMMSS = (sec) => {
+    if (sec == null || isNaN(sec)) return '05:00';
+    const m = Math.floor(Math.max(0, sec) / 60);
+    const s = Math.floor(Math.max(0, sec) % 60);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  // Synchronize server-authoritative timer across page loads and network reconnects
+  useEffect(() => {
+    let isMounted = true;
+    const syncSession = async () => {
+      try {
+        const stored = sessionStorage.getItem('nivora_auth_session');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed?.sessionId) {
+            const statusRes = await getAuthSessionStatus(parsed.sessionId);
+            if (isMounted && statusRes?.success && statusRes.status === 'ACTIVE' && statusRes.remaining_seconds > 0) {
+              setAuthSessionId(parsed.sessionId);
+              activeSessionIdRef.current = parsed.sessionId;
+              setExpiresAt(statusRes.expires_at);
+              setRemainingSeconds(Math.round(statusRes.remaining_seconds));
+              if (statusRes.challenge_phrase) {
+                setVoiceSession(prev => ({ ...prev, session_id: parsed.sessionId, challenge_phrase: statusRes.challenge_phrase }));
+              }
+              return;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[NIVORA AUTH] Failed to restore session from storage:', err);
+      }
+    };
+    syncSession();
+    return () => { isMounted = false; };
+  }, []);
+
+  // Real-time server-authoritative countdown ticker
+  useEffect(() => {
+    if (!expiresAt) return;
+    const interval = setInterval(() => {
+      const diff = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+      setRemainingSeconds(diff);
+      if (diff <= 0) {
+        setIsSessionExpired(true);
+        setError('Authentication session expired (5-minute time limit). Server rejects expired evidence.');
+        clearInterval(interval);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [expiresAt]);
+
+  const handleRestartSession = async () => {
+    setError(null);
+    setIsSessionExpired(false);
+    try {
+      let sRes;
+      if (authSessionId) {
+        sRes = await restartAuthSession(authSessionId, 300);
+      } else {
+        sRes = await startAuthSession(user?.user_id, 300, requestId);
+      }
+      if (sRes?.session_id) {
+        setAuthSessionId(sRes.session_id);
+        activeSessionIdRef.current = sRes.session_id;
+        setExpiresAt(sRes.expires_at);
+        setRemainingSeconds(sRes.expires_in || 300);
+        setVoiceSession(sRes);
+        sessionStorage.setItem('nivora_auth_session', JSON.stringify({
+          sessionId: sRes.session_id,
+          expiresAt: sRes.expires_at,
+          requestId: requestId,
+        }));
+      }
+      reset();
+    } catch (err) {
+      console.error('Session restart error:', err);
+      try {
+        const sRes = await startAuthSession(user?.user_id, 300, requestId);
+        if (sRes?.session_id) {
+          setAuthSessionId(sRes.session_id);
+          activeSessionIdRef.current = sRes.session_id;
+          setExpiresAt(sRes.expires_at);
+          setRemainingSeconds(sRes.expires_in || 300);
+          setVoiceSession(sRes);
+        }
+        reset();
+      } catch (e) {
+        setError('Unable to restart authentication session.');
+      }
+    }
+  };
 
   // ── Camera ─────────────────────────────────────────────────────────────────
   const ensureCamera = async () => {
@@ -1237,6 +1362,10 @@ export function MultimodalAuthConsole() {
 
   // ── STEP 1: Face Identity ──────────────────────────────────────────────────
   const runFace = useCallback(async () => {
+    if (isSessionExpired) {
+      setError('Session expired. Please restart the authentication attempt.');
+      return;
+    }
     setError(null);
     setAuthState('FACE_RUNNING');
     markCurrent('face');
@@ -1259,14 +1388,6 @@ export function MultimodalAuthConsole() {
         frame = webcam.captureFrame();
       }
 
-      // [DEVELOPER LOGGING]
-      console.log('[NIVORA DIAGNOSTICS] Frame payload type:', typeof frame);
-      console.log('[NIVORA DIAGNOSTICS] Frame payload length:', frame ? frame.length : 0);
-      console.log('[NIVORA DIAGNOSTICS] Frame starts with expected prefix?:', frame && frame.startsWith('data:image/jpeg;base64,'));
-      if (frame) {
-        console.log('[NIVORA DIAGNOSTICS] First 50 chars:', frame.substring(0, 50));
-      }
-
       if (!frame || frame.length < 100 || !frame.startsWith('data:image/jpeg;base64,')) {
         throw new Error('Invalid camera frame captured.');
       }
@@ -1276,15 +1397,23 @@ export function MultimodalAuthConsole() {
         throw new Error('Not authenticated. Please log in first.');
       }
 
-      // Pre-warm or reuse authentication session so intermediate evidence binds to single token
+      // Pre-warm or reuse server-authoritative authentication session
       let curSessionId = activeSessionIdRef.current;
       if (!curSessionId) {
         try {
-          const sRes = await startVoiceSession(userId, 'VERIFY');
+          const sRes = await startAuthSession(userId, 300, requestId);
           if (sRes?.session_id) {
             curSessionId = sRes.session_id;
             activeSessionIdRef.current = curSessionId;
             setVoiceSession(sRes);
+            setAuthSessionId(sRes.session_id);
+            setExpiresAt(sRes.expires_at);
+            setRemainingSeconds(sRes.expires_in || 300);
+            sessionStorage.setItem('nivora_auth_session', JSON.stringify({
+              sessionId: sRes.session_id,
+              expiresAt: sRes.expires_at,
+              requestId: requestId,
+            }));
           }
         } catch (sErr) {
           console.warn('[NIVORA AUTH] Session pre-start warning:', sErr);
@@ -1696,13 +1825,14 @@ export function MultimodalAuthConsole() {
         face_image_base64: frame,
         face_frames_base64: frames,
         audio_pcm_base64: '',
+        request_id: requestId || undefined,
       };
 
       const res = await authenticateMultimodalApi(payload);
       console.log('[NIVORA FUSION] Backend response:', res);
 
       // `success` reports API execution, while `decision` is the
-      // server-authoritative authentication outcome.  Never authenticate a
+      // server-authoritative authentication outcome. Never authenticate a
       // user merely because the fusion request completed successfully.
       const decision = String(res?.decision || '').toUpperCase();
       const ok = decision === 'AUTHENTICATED' || decision === 'ALLOW';
@@ -1728,11 +1858,12 @@ export function MultimodalAuthConsole() {
       setAuthState('FAILED');
       setOverlayText('');
     }
-  }, [user, webcam, voiceSession]);
+  }, [user, webcam, voiceSession, requestId]);
 
   // ── Reset ─────────────────────────────────────────────────────────────────
   const reset = () => {
     activeSessionIdRef.current = null;
+    sessionStorage.removeItem('nivora_auth_session');
     setAuthState('READY');
     setChallenge(null);
     setVerdicts({ face: null, liveness: null, voice: null, dq: null, fusion: null });
@@ -1750,23 +1881,28 @@ export function MultimodalAuthConsole() {
 
   // ── Footer button logic ───────────────────────────────────────────────────
   function FooterButton() {
+    if (isSessionExpired) return (
+      <button onClick={handleRestartSession} style={btnStyle('#2563eb')}>
+        <RefreshCw size={14} /> Restart Expired Attempt
+      </button>
+    );
     if (authState === 'READY') return (
       <button onClick={runFace} style={btnStyle('#2563eb')}>
         <Lock size={14} /> Start Authentication
       </button>
     );
     if (authState === 'FACE_RUNNING') return (
-      <button disabled style={btnStyle('#374151', true)}>
+      <button disabled style={btnStyle('#cbd5e1', true)}>
         <Loader2 size={14} className="animate-spin" /> Verifying face...
       </button>
     );
     if (authState === 'LIVENESS_PREPARE') return (
-      <button disabled style={btnStyle('#374151', true)}>
+      <button disabled style={btnStyle('#cbd5e1', true)}>
         <Loader2 size={14} className="animate-spin" /> Preparing challenge...
       </button>
     );
     if (authState === 'LIVENESS_RUNNING') return (
-      <button onClick={runLivenessCapture} style={btnStyle('#7c3aed')}>
+      <button onClick={runLivenessCapture} style={btnStyle('#2563eb')}>
         <Camera size={14} /> Capture Now
       </button>
     );
@@ -1775,7 +1911,7 @@ export function MultimodalAuthConsole() {
         setError(null);
         setVerdict('liveness', { _current: true });
         runLivenessStart();
-      }} style={btnStyle('#b45309')}>
+      }} style={btnStyle('#d97706')}>
         <RefreshCw size={14} /> Retry Liveness Challenge
       </button>
     );
@@ -1787,27 +1923,27 @@ export function MultimodalAuthConsole() {
       );
     }
     if (authState === 'REQUESTING_MIC') return (
-      <button disabled style={btnStyle('#374151', true)}>
+      <button disabled style={btnStyle('#cbd5e1', true)}>
         <Loader2 size={14} className="animate-spin" /> Requesting microphone...
       </button>
     );
     if (authState === 'VOICE_RECORDING') return (
-      <button onClick={stopRecording} style={{ ...btnStyle('#dc2626'), animation: 'pulse 1.5s infinite' }}>
+      <button onClick={stopRecording} style={{ ...btnStyle('#e11d48'), animation: 'pulse 1.5s infinite' }}>
         <Square size={14} /> Stop Recording ({recordingSeconds}s)
       </button>
     );
     if (authState === 'VOICE_PROCESSING' || authState === 'DQ_RUNNING' || authState === 'FUSION_RUNNING') return (
-      <button disabled style={btnStyle('#374151', true)}>
+      <button disabled style={btnStyle('#cbd5e1', true)}>
         <Loader2 size={14} className="animate-spin" /> Processing...
       </button>
     );
     if (authState === 'VOICE_NOT_ENROLLED') return (
-      <button onClick={() => navigate('/enroll-voice')} style={btnStyle('#7c3aed')}>
+      <button onClick={() => navigate('/enroll-voice')} style={btnStyle('#2563eb')}>
         <UserPlus size={14} /> Set Up Voice Profile
       </button>
     );
     if (authState === 'DQ_DONE') return (
-      <button disabled style={btnStyle('#374151', true)}>
+      <button disabled style={btnStyle('#cbd5e1', true)}>
         <Loader2 size={14} className="animate-spin" /> Final verification...
       </button>
     );
@@ -1824,7 +1960,7 @@ export function MultimodalAuthConsole() {
         else if (retryAction === 'voice') startVoice();
         else if (retryAction === 'deepqshield') runDeepQShield();
         else reset();
-      }} style={btnStyle('#b45309')}>
+      }} style={btnStyle('#d97706')}>
         <RefreshCw size={14} /> {retryAction === 'full' ? 'Start New Authentication' : 'Retry Failed Module'}
       </button>
     );
@@ -1835,12 +1971,13 @@ export function MultimodalAuthConsole() {
     return {
       display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
       padding: '12px 24px', borderRadius: 10, border: 'none',
-      background: disabled ? '#1f2937' : bg,
-      color: disabled ? '#6b7280' : '#fff',
+      background: disabled ? '#e2e8f0' : bg,
+      color: disabled ? '#94a3b8' : '#fff',
       fontWeight: 700, fontSize: 13, fontFamily: 'monospace',
       cursor: disabled ? 'not-allowed' : 'pointer',
-      width: '100%', transition: 'opacity 0.2s',
-      opacity: disabled ? 0.7 : 1,
+      width: '100%', transition: 'all 0.2s',
+      boxShadow: disabled ? 'none' : '0 4px 12px rgba(37,99,235,0.2)',
+      opacity: disabled ? 0.8 : 1,
     };
   }
 
@@ -1861,31 +1998,76 @@ export function MultimodalAuthConsole() {
       style={{
         height: '100dvh', minHeight: 0, overflow: 'hidden',
         display: 'flex', flexDirection: 'column',
-        background: 'radial-gradient(circle at 82% -10%, #10223b 0%, #07090e 36%), #07090e', color: '#e5e7eb',
+        background: 'var(--nv-bg)', color: 'var(--nv-text, #0f172a)',
         fontFamily: 'Inter, system-ui, sans-serif',
       }}
     >
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div style={{
-        flex: '0 0 48px', minHeight: 0,
-        borderBottom: '1px solid rgba(96,165,250,0.16)', background: 'rgba(7,9,14,0.78)', backdropFilter: 'blur(14px)',
+        flex: '0 0 54px', minHeight: 0,
+        borderBottom: '1px solid var(--nv-border)', background: 'var(--nv-surface)',
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '0 20px',
+        padding: '0 20px', zIndex: 10,
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ width: 26, height: 26, display: 'grid', placeItems: 'center', borderRadius: 7, background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.24)' }}>
-            <ShieldCheck size={15} color="#60a5fa" />
-          </div>
-          <span style={{ fontWeight: 800, fontSize: 13, fontFamily: 'monospace', letterSpacing: 2, color: '#e5e7eb' }}>NIVORA</span>
-          <span style={{ fontSize: 10, color: '#6b7280', fontFamily: 'monospace', letterSpacing: 1 }}>SECURE AUTH</span>
-        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#86efac', fontFamily: 'monospace', fontSize: 10, letterSpacing: 0.5 }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#34d399', boxShadow: '0 0 10px #34d399' }} />
+          <div style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+            <ShieldCheck size={16} color="#2563eb" />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontWeight: 800, fontSize: 13, fontFamily: 'monospace', letterSpacing: 1.5, color: 'var(--nv-text, #0f172a)' }}>NIVORA</span>
+            <span style={{ fontSize: 10, color: '#2563eb', fontFamily: 'monospace', fontWeight: 700, background: '#eff6ff', padding: '1px 6px', borderRadius: 4 }}>SECURE AUTH</span>
+          </div>
+        </div>
+
+        {/* Server-Controlled Session Countdown Timer */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '5px 12px', borderRadius: 8,
+            background: isSessionExpired
+              ? '#fef2f2'
+              : remainingSeconds <= 60
+              ? '#fff1f2'
+              : '#f8fafc',
+            border: `1px solid ${
+              isSessionExpired
+                ? '#fecaca'
+                : remainingSeconds <= 60
+                ? '#fda4af'
+                : '#e2e8f0'
+            }`,
+            color: isSessionExpired
+              ? '#b91c1c'
+              : remainingSeconds <= 60
+              ? '#e11d48'
+              : '#334155',
+            fontFamily: 'monospace',
+            fontSize: 12,
+            fontWeight: 700,
+          }}>
+            <Clock size={14} className={remainingSeconds <= 60 && !isSessionExpired ? 'animate-pulse' : ''} />
+            <span>SESSION TIMER: {formatMMSS(remainingSeconds)}</span>
+            {remainingSeconds <= 60 && !isSessionExpired && (
+              <span style={{ fontSize: 10, background: '#ffe4e6', color: '#e11d48', padding: '1px 5px', borderRadius: 4 }}>
+                EXPIRING SOON
+              </span>
+            )}
+            {isSessionExpired && (
+              <span style={{ fontSize: 10, background: '#fee2e2', color: '#b91c1c', padding: '1px 5px', borderRadius: 4 }}>
+                EXPIRED
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#059669', fontFamily: 'monospace', fontSize: 11, fontWeight: 700 }}>
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#059669', boxShadow: '0 0 6px rgba(5,150,105,0.4)' }} />
             SYSTEM SECURE
           </div>
+
+          <ThemeToggle compact />
+
           {authState !== 'READY' && authState !== 'DONE' && (
-            <button onClick={reset} style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid #374151', borderRadius: 6, color: '#9ca3af', padding: '4px 10px', fontSize: 11, cursor: 'pointer', fontFamily: 'monospace' }}>
+            <button onClick={reset} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 6, color: '#475569', padding: '4px 10px', fontSize: 11, cursor: 'pointer', fontFamily: 'monospace' }}>
               Reset
             </button>
           )}
@@ -1896,22 +2078,23 @@ export function MultimodalAuthConsole() {
       <div style={{
         flex: 1, minHeight: 0, overflow: 'hidden',
         display: 'grid',
-        gridTemplateColumns: 'minmax(260px, 28%) minmax(0, 1fr)',
+        gridTemplateColumns: 'minmax(280px, 30%) minmax(0, 1fr)',
+        background: 'var(--nv-bg)',
       }}>
 
         {/* ── Left: Module workflow ──────────────────────────────────────── */}
         <div style={{
-          borderRight: '1px solid rgba(96,165,250,0.14)', background: 'rgba(6,10,17,0.76)',
+          borderRight: '1px solid var(--nv-border)', background: 'var(--nv-surface)',
           padding: '16px 14px',
           overflowY: 'auto',
           display: 'flex', flexDirection: 'column', gap: 8,
         }}>
-          <div style={{ padding: '4px 4px 8px', borderBottom: '1px solid #1a2035', marginBottom: 2 }}>
+          <div style={{ padding: '4px 4px 8px', borderBottom: '1px solid #e2e8f0', marginBottom: 2 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 10, color: '#93c5fd', fontFamily: 'monospace', fontWeight: 700, letterSpacing: 1.5 }}>VERIFICATION PIPELINE</span>
-              <span style={{ fontSize: 9, color: '#64748b', fontFamily: 'monospace' }}>05 GATES</span>
+              <span style={{ fontSize: 10, color: '#2563eb', fontFamily: 'monospace', fontWeight: 800, letterSpacing: 1.5 }}>VERIFICATION PIPELINE</span>
+              <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace', fontWeight: 700 }}>05 GATES</span>
             </div>
-            <div style={{ fontSize: 10, color: '#4b5563', fontFamily: 'monospace', marginTop: 5 }}>Live identity &amp; presentation-attack defense</div>
+            <div style={{ fontSize: 11, color: '#64748b', fontFamily: 'monospace', marginTop: 4 }}>Identity and multi-modal presentation attack defense</div>
           </div>
 
           {MODULE_DEFS.map(def => {
@@ -1930,17 +2113,17 @@ export function MultimodalAuthConsole() {
 
           {/* VOICE_NOT_ENROLLED special card */}
           {authState === 'VOICE_NOT_ENROLLED' && (
-            <div style={{ background: 'rgba(251,191,36,0.06)', border: '1px solid rgba(251,191,36,0.25)', borderRadius: 10, padding: '12px', marginTop: 4 }}>
-              <div style={{ color: '#fbbf24', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>⚠ Voice profile not set up</div>
-              <div style={{ color: '#9ca3af', fontSize: 11, lineHeight: 1.5 }}>
-                You haven't enrolled a voice template yet. Set up your voice profile to use voice authentication.
+            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 10, padding: '12px', marginTop: 4 }}>
+              <div style={{ color: '#b45309', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>⚠ Voice profile not set up</div>
+              <div style={{ color: '#78350f', fontSize: 11, lineHeight: 1.5 }}>
+                You haven't enrolled a voice template yet. Set up your voice profile to enable speaker verification.
               </div>
             </div>
           )}
         </div>
 
         {/* ── Right: Camera + overlays ───────────────────────────────────── */}
-        <div style={{ position: 'relative', overflow: 'hidden', background: '#0a0d14', boxShadow: 'inset 0 0 90px rgba(0,0,0,0.32)' }}>
+        <div style={{ position: 'relative', overflow: 'hidden', background: '#0f172a' }}>
 
           {/* Camera */}
           {showCamera && (
@@ -1960,10 +2143,10 @@ export function MultimodalAuthConsole() {
             <div style={{
               position: 'absolute', inset: 0,
               display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-              gap: 12, background: '#07090e',
+              gap: 12, background: '#0f172a',
             }}>
-              <Camera size={40} color="#374151" />
-              <span style={{ color: '#6b7280', fontSize: 13, fontFamily: 'monospace' }}>Camera starts with authentication</span>
+              <Camera size={40} color="#475569" />
+              <span style={{ color: '#94a3b8', fontSize: 13, fontFamily: 'monospace' }}>Camera initializes when authentication starts</span>
             </div>
           )}
 
@@ -1971,10 +2154,10 @@ export function MultimodalAuthConsole() {
           {overlayText && (
             <div style={{
               position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)',
-              background: 'rgba(7,9,14,0.85)', backdropFilter: 'blur(8px)',
-              border: '1px solid rgba(96,165,250,0.3)',
+              background: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(8px)',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
               borderRadius: 10, padding: '10px 20px',
-              color: '#e5e7eb', fontSize: 14, fontWeight: 700, fontFamily: 'monospace',
+              color: '#ffffff', fontSize: 14, fontWeight: 700, fontFamily: 'monospace',
               whiteSpace: 'nowrap', maxWidth: '90%', textAlign: 'center',
               zIndex: 10,
             }}>
@@ -1982,8 +2165,45 @@ export function MultimodalAuthConsole() {
             </div>
           )}
 
+          {/* Session Expired Overlay Barrier (Requirement 3) */}
+          {isSessionExpired && !showResult && (
+            <div style={{
+              position: 'absolute', inset: 0,
+              background: 'rgba(255,255,255,0.96)', backdropFilter: 'blur(10px)',
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+              padding: 24, textAlign: 'center', zIndex: 25,
+            }}>
+              <div style={{
+                width: 64, height: 64, borderRadius: '50%',
+                background: '#fef2f2', border: '1px solid #fecaca',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                color: '#e11d48', marginBottom: 16,
+              }}>
+                <Clock size={32} />
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', marginBottom: 8 }}>
+                AUTHENTICATION SESSION EXPIRED
+              </div>
+              <p style={{ fontSize: 13, color: '#64748b', maxWidth: 440, lineHeight: 1.6, marginBottom: 20 }}>
+                This authentication attempt exceeded the server-enforced 5-minute time limit. For cryptographic security against replay attacks, the server ceases accepting evidence.
+              </p>
+              <button
+                onClick={handleRestartSession}
+                style={{
+                  padding: '12px 28px', borderRadius: 10, background: '#2563eb',
+                  color: '#ffffff', fontWeight: 700, fontSize: 13, border: 'none',
+                  cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8,
+                  boxShadow: '0 4px 14px rgba(37,99,235,0.25)',
+                }}
+              >
+                <RefreshCw size={15} />
+                <span>Restart Authentication Attempt</span>
+              </button>
+            </div>
+          )}
+
           {/* Error banner */}
-          {error && !showResult && (
+          {error && !showResult && !isSessionExpired && (
             <div style={{
               position: 'absolute', bottom: 12, left: 12, right: 12,
               background: 'rgba(127,29,29,0.92)', backdropFilter: 'blur(8px)',
@@ -2001,7 +2221,7 @@ export function MultimodalAuthConsole() {
           {showResult && (
             <div style={{
               position: 'absolute', inset: 0,
-              background: 'linear-gradient(rgba(7,9,14,0.95), rgba(7,9,14,0.98)), repeating-linear-gradient(0deg, transparent 0, transparent 31px, rgba(96,165,250,0.035) 32px), repeating-linear-gradient(90deg, transparent 0, transparent 31px, rgba(96,165,250,0.035) 32px)',
+              background: '#f8fafc',
               zIndex: 20, overflowY: 'auto', padding: '24px 20px 96px 20px', boxSizing: 'border-box',
             }}>
               <FinalVerificationResult
@@ -2026,25 +2246,25 @@ export function MultimodalAuthConsole() {
 
       {/* ── Footer ─────────────────────────────────────────────────────────── */}
       <div style={{
-        flex: '0 0 72px', minHeight: 0,
-        borderTop: '1px solid rgba(96,165,250,0.14)',
-        display: 'flex', alignItems: 'center', padding: '0 16px',
-        background: 'rgba(7,9,14,0.88)', backdropFilter: 'blur(12px)',
+        flex: '0 0 68px', minHeight: 0,
+        borderTop: '1px solid #e2e8f0',
+        display: 'flex', alignItems: 'center', padding: '0 20px',
+        background: 'var(--nv-surface)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#64748b', fontFamily: 'monospace', fontSize: 10 }}>
-          <Lock size={13} color="#60a5fa" />
-          <span>END-TO-END BIOMETRIC PROTECTION</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#64748b', fontFamily: 'monospace', fontSize: 11 }}>
+          <Lock size={14} color="#2563eb" />
+          <span>ZERO-TRUST CONTINUOUS MULTIMODAL ATTESTATION</span>
         </div>
-        <div style={{ width: '100%', maxWidth: 300, marginLeft: 'auto' }}>
+        <div style={{ width: '100%', maxWidth: 320, marginLeft: 'auto' }}>
           <FooterButton />
         </div>
         {authState !== 'READY' && authState !== 'DONE' && (
-          <div style={{ marginLeft: 'auto', color: '#374151', fontSize: 10, fontFamily: 'monospace', textAlign: 'right', paddingRight: 4 }}>
-            {['FACE_RUNNING'].includes(authState) && '01 / 05'}
-            {['LIVENESS_PREPARE','LIVENESS_RUNNING','LIVENESS_DONE'].includes(authState) && '02 / 05'}
-            {['VOICE_CHALLENGE_READY','REQUESTING_MIC','VOICE_READY','VOICE_RECORDING','VOICE_PROCESSING','VOICE_DONE','VOICE_NOT_ENROLLED'].includes(authState) && '03 / 05'}
-            {['DQ_RUNNING','DQ_DONE'].includes(authState) && '04 / 05'}
-            {['FUSION_RUNNING'].includes(authState) && '05 / 05'}
+          <div style={{ marginLeft: 'auto', color: '#64748b', fontSize: 11, fontFamily: 'monospace', textAlign: 'right', paddingRight: 4, fontWeight: 700 }}>
+            {['FACE_RUNNING'].includes(authState) && 'GATE 01 / 05'}
+            {['LIVENESS_PREPARE','LIVENESS_RUNNING','LIVENESS_DONE'].includes(authState) && 'GATE 02 / 05'}
+            {['VOICE_CHALLENGE_READY','REQUESTING_MIC','VOICE_READY','VOICE_RECORDING','VOICE_PROCESSING','VOICE_DONE','VOICE_NOT_ENROLLED'].includes(authState) && 'GATE 03 / 05'}
+            {['DQ_RUNNING','DQ_DONE'].includes(authState) && 'GATE 04 / 05'}
+            {['FUSION_RUNNING'].includes(authState) && 'GATE 05 / 05'}
           </div>
         )}
       </div>

@@ -24,6 +24,7 @@ class VoiceSessionVerifyRequest(BaseModel):
 
 class VoiceEnrollRequest(BaseModel):
     user_id: str = Field(..., description="Unique user identifier for speaker voice enrollment.")
+    audio_base64: Optional[str] = Field(None, description="Single natural-speech recording (10-15s) in base64 WAV format.")
     audio_samples_base64: Optional[List[str]] = Field(None, description="List of base64 encoded audio samples for batch enrollment (>= 3).")
     audio_b64: Optional[str] = Field(None, description="Single base64 encoded audio sample for incremental session enrollment.")
     sample_index: Optional[int] = Field(None, description="Sample index (1, 2, or 3) for incremental enrollment.")
@@ -85,11 +86,15 @@ async def verify_voice_session(session_id: str, req: VoiceSessionVerifyRequest):
 @router.post("/enroll")
 async def enroll_voice_identity(req: VoiceEnrollRequest):
     """
-    Enrolls speaker voice template from multiple audio samples (either batch or incremental sample).
+    Enrolls speaker voice template from a natural-speech recording (10-15s) or multi-sample payload.
     """
     try:
-        if req.audio_samples_base64 and len(req.audio_samples_base64) > 0:
+        if req.audio_base64:
+            res = await VoiceService.enroll_voice_natural(req.user_id, req.audio_base64)
+        elif req.audio_samples_base64 and len(req.audio_samples_base64) > 0:
             res = await VoiceService.enroll_voice(req.user_id, req.audio_samples_base64)
+        elif req.audio_b64 and (req.total_samples or 1) == 1:
+            res = await VoiceService.enroll_voice_natural(req.user_id, req.audio_b64)
         elif req.audio_b64:
             res = await VoiceService.enroll_voice_sample(
                 user_id=req.user_id,
@@ -187,4 +192,3 @@ async def get_voice_diagnostic():
         "tau_liveness": voice_auth_engine.tau_liveness,
         "tau_speaker": voice_auth_engine.tau_speaker,
     }
-

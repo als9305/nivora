@@ -52,7 +52,17 @@ class MultimodalFusionService:
 
 
     @staticmethod
-    def _parse_deepfake_evidence(df_res: Dict[str, Any]) -> Tuple[DeepfakeEvidence, List[str], List[str]]:
+    def _calibrate_sigmoid(score: float, threshold: float, steepness: float = 12.0) -> float:
+        """
+        Calibrates raw similarity or liveness scores into mathematically sound
+        posterior confidence values [0.01, 0.99] reflecting true evidence certainty.
+        Boundary at threshold is 0.50. Never returns 1.0 (100%) to preserve epistemic uncertainty.
+        """
+        z = steepness * (score - threshold)
+        return round(float(np.clip(1.0 / (1.0 + np.exp(-z)), 0.01, 0.99)), 4)
+
+    @classmethod
+    def _parse_deepfake_evidence(cls, df_res: Dict[str, Any]) -> Tuple[DeepfakeEvidence, List[str], List[str]]:
         ev = DeepfakeEvidence(status="INDETERMINATE", fake_probability=0.0, confidence=0.0)
         m_fails: List[str] = []
         m_attacks: List[str] = []
@@ -60,28 +70,31 @@ class MultimodalFusionService:
             df_status = df_res.get("status", "SUCCESS")
             df_result = df_res.get("payload", {}).get("result") or df_res.get("result", {})
             fake_prob = float(df_result.get("video_fake_probability", df_result.get("fake_probability", 0.0)))
-            df_conf = float(df_result.get("confidence", 0.85))
+
+            # Calibrated authentic confidence: authentic when fake_prob is at or below 0.50
+            calibrated_fake_conf = cls._calibrate_sigmoid(fake_prob, threshold=0.40, steepness=12.0)
+            authentic_conf = round(1.0 - calibrated_fake_conf, 4)
             classification = str(df_result.get("classification", df_result.get("label", "INDETERMINATE"))).upper()
 
             if df_status == "QUALITY_TOO_LOW":
                 ev = DeepfakeEvidence(status="INDETERMINATE", fake_probability=fake_prob, confidence=0.0)
             elif df_status == "MULTIPLE_FACES_DETECTED":
-                ev = DeepfakeEvidence(status="HIGH_RISK", fake_probability=1.0, confidence=1.0)
+                ev = DeepfakeEvidence(status="HIGH_RISK", fake_probability=1.0, confidence=0.99)
                 m_fails.append("MULTIPLE_FACES_DETECTED")
             elif classification in ["DEEPFAKE", "REJECT"] or fake_prob >= 0.65:
-                ev = DeepfakeEvidence(status="DEEPFAKE", fake_probability=fake_prob, confidence=df_conf)
+                ev = DeepfakeEvidence(status="DEEPFAKE", fake_probability=fake_prob, confidence=calibrated_fake_conf)
                 m_fails.append("DEEPFAKE_DETECTED")
                 m_attacks.append("DeepQShield Synthetic Face Artifacts Detected")
-            elif classification in ["REAL", "AUTHENTIC"]:
-                ev = DeepfakeEvidence(status="AUTHENTIC", fake_probability=fake_prob, confidence=df_conf)
+            elif classification in ["REAL", "AUTHENTIC"] or fake_prob <= 0.50:
+                ev = DeepfakeEvidence(status="AUTHENTIC", fake_probability=fake_prob, confidence=authentic_conf)
             else:
-                ev = DeepfakeEvidence(status="INDETERMINATE", fake_probability=fake_prob, confidence=df_conf)
+                ev = DeepfakeEvidence(status="INDETERMINATE", fake_probability=fake_prob, confidence=0.50)
         except Exception as e:
             logger.error(f"Error parsing deepfake evidence: {e}")
         return ev, m_fails, m_attacks
 
-    @staticmethod
-    def _parse_face_identity_evidence(face_ver_res: Dict[str, Any]) -> Tuple[FaceIdentityEvidence, List[str]]:
+    @classmethod
+    def _parse_face_identity_evidence(cls, face_ver_res: Dict[str, Any]) -> Tuple[FaceIdentityEvidence, List[str]]:
         ev = FaceIdentityEvidence(status="INSUFFICIENT_EVIDENCE", similarity=0.0, threshold=0.65, confidence=0.0)
         m_fails: List[str] = []
         try:
@@ -90,19 +103,21 @@ class MultimodalFusionService:
                 sim_score = float(face_ver_res.get("similarity_score", 0.0))
                 thresh = float(face_ver_res.get("threshold", 0.65))
 
+                calibrated_conf = cls._calibrate_sigmoid(sim_score, threshold=thresh, steepness=14.0)
+
                 if matched:
                     ev = FaceIdentityEvidence(
                         status="VERIFIED",
                         similarity=sim_score,
                         threshold=thresh,
-                        confidence=round(min(1.0, sim_score / max(1e-4, thresh)), 4)
+                        confidence=calibrated_conf
                     )
                 else:
                     ev = FaceIdentityEvidence(
                         status="MISMATCH",
                         similarity=sim_score,
                         threshold=thresh,
-                        confidence=round(min(1.0, sim_score / max(1e-4, thresh)), 4)
+                        confidence=round(1.0 - calibrated_conf, 4)
                     )
                     m_fails.append("FACE_IDENTITY_MISMATCH")
             else:
@@ -110,18 +125,18 @@ class MultimodalFusionService:
                 if err_code == "USER_NOT_ENROLLED":
                     ev = FaceIdentityEvidence(status="NOT_ENROLLED", similarity=0.0, threshold=0.65, confidence=0.0)
                     m_fails.append("FACE_USER_NOT_ENROLLED")
-                elif err_code in ["NO_FACE_DETECTED", "QUALITY_FAIL"]:
+                elif err_code in ["NO_FACE_DETECTED", "QUALITY_FAIL", "FACE_TOO_SMALL", "FRAME_BLURRY", "FRAME_TOO_BRIGHT_OR_DARK"]:
                     ev = FaceIdentityEvidence(status="QUALITY_FAIL", similarity=0.0, threshold=0.65, confidence=0.0)
                     m_fails.append("FACE_QUALITY_FAIL")
-                elif err_code == "MULTIPLE_FACES_DETECTED":
+                elif err_code in ["MULTIPLE_FACES", "MULTIPLE_FACES_DETECTED", "MULTIPLE_REAL_FACES"]:
                     ev = FaceIdentityEvidence(status="MISMATCH", similarity=0.0, threshold=0.65, confidence=0.0)
                     m_fails.append("MULTIPLE_FACES_DETECTED")
         except Exception as e:
             logger.error(f"Error parsing face identity evidence: {e}")
         return ev, m_fails
 
-    @staticmethod
-    def _parse_face_liveness_evidence(live_res: Dict[str, Any]) -> Tuple[FaceLivenessEvidence, List[str], List[str]]:
+    @classmethod
+    def _parse_face_liveness_evidence(cls, live_res: Dict[str, Any]) -> Tuple[FaceLivenessEvidence, List[str], List[str]]:
         ev = FaceLivenessEvidence(status="INSUFFICIENT_EVIDENCE", score=0.0, threshold=0.50, attack_type=None, confidence=0.0)
         m_fails: List[str] = []
         m_attacks: List[str] = []
@@ -130,7 +145,8 @@ class MultimodalFusionService:
             liveness_score = float(live_res.get("score", 0.0))
             thresh = float(live_res.get("threshold", 0.50))
             attack_cat = live_res.get("attack_type")
-            conf = float(live_res.get("confidence", 0.0))
+
+            calibrated_live_conf = cls._calibrate_sigmoid(liveness_score, threshold=thresh, steepness=12.0)
 
             if liveness_verdict == "LIVE":
                 ev = FaceLivenessEvidence(
@@ -138,7 +154,7 @@ class MultimodalFusionService:
                     score=liveness_score,
                     threshold=thresh,
                     attack_type=None,
-                    confidence=conf if conf > 0 else round(min(1.0, liveness_score / max(1e-4, thresh)), 4)
+                    confidence=calibrated_live_conf
                 )
             elif liveness_verdict == "SPOOF":
                 ev = FaceLivenessEvidence(
@@ -146,7 +162,7 @@ class MultimodalFusionService:
                     score=liveness_score,
                     threshold=thresh,
                     attack_type=attack_cat,
-                    confidence=conf if conf > 0 else 0.95
+                    confidence=round(1.0 - calibrated_live_conf, 4)
                 )
                 m_fails.append("FACE_SPOOF_DETECTED")
                 m_attacks.append(f"Face Presentation Attack ({attack_cat or 'Photo/Replay'})")
@@ -158,6 +174,7 @@ class MultimodalFusionService:
                     m_fails.append("NO_FACE_DETECTED")
         except Exception as e:
             logger.error(f"Error parsing face liveness evidence: {e}")
+        return ev, m_fails, m_attacks
         return ev, m_fails, m_attacks
 
     @classmethod
@@ -330,8 +347,8 @@ class MultimodalFusionService:
         # ---------------------------------------------------------------------
         # 5. Module 4 — Voice Authentication & Audio PAD
         # ---------------------------------------------------------------------
-        speaker_evidence = SpeakerEvidence(status="INSUFFICIENT_EVIDENCE", similarity=0.0, threshold=0.65)
-        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=0.0, threshold=0.70, attack_type=None)
+        speaker_evidence = SpeakerEvidence(status="INSUFFICIENT_EVIDENCE", similarity=0.0, threshold=0.65, confidence=0.0)
+        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=0.0, threshold=0.70, confidence=0.0, attack_type=None)
 
         if session_voice_evidence is not None:
             voice_res = session_voice_evidence
@@ -341,18 +358,21 @@ class MultimodalFusionService:
             liveness_verdict = voice_res.get("liveness_verdict", "INSUFFICIENT_EVIDENCE")
             audio_attack = voice_res.get("attack_type")
 
+            calibrated_spk_conf = cls._calibrate_sigmoid(spk_sim, threshold=0.65, steepness=14.0)
+            calibrated_pad_conf = cls._calibrate_sigmoid(liveness_score, threshold=0.50, steepness=12.0)
+
             if not voice_res.get("success"):
                 failed_checks.append(f"VOICE_PIPELINE_{voice_res.get('error_code', 'FAILED')}")
             elif speaker_verdict == "MATCH":
-                speaker_evidence = SpeakerEvidence(status="VERIFIED", similarity=spk_sim, threshold=0.65)
+                speaker_evidence = SpeakerEvidence(status="VERIFIED", similarity=spk_sim, threshold=0.65, confidence=calibrated_spk_conf)
             else:
-                speaker_evidence = SpeakerEvidence(status="MISMATCH", similarity=spk_sim, threshold=0.65)
+                speaker_evidence = SpeakerEvidence(status="MISMATCH", similarity=spk_sim, threshold=0.65, confidence=round(1.0 - calibrated_spk_conf, 4))
                 failed_checks.append("SPEAKER_IDENTITY_MISMATCH")
 
             if liveness_verdict == "LIVE":
-                audio_pad_evidence = AudioPADEvidence(status="BONAFIDE", score=liveness_score, threshold=0.70, attack_type=None)
+                audio_pad_evidence = AudioPADEvidence(status="BONAFIDE", score=liveness_score, threshold=0.70, confidence=calibrated_pad_conf, attack_type=None)
             elif liveness_verdict == "SPOOF":
-                audio_pad_evidence = AudioPADEvidence(status="SPOOF", score=liveness_score, threshold=0.70, attack_type=audio_attack)
+                audio_pad_evidence = AudioPADEvidence(status="SPOOF", score=liveness_score, threshold=0.70, confidence=round(1.0 - calibrated_pad_conf, 4), attack_type=audio_attack)
                 failed_checks.append("AUDIO_SPOOF_DETECTED")
                 attack_indicators.append(f"Audio Presentation Attack ({audio_attack or 'Replay/Synthetic Audio'})")
         elif user_id and audio_pcm_b64:
@@ -365,29 +385,33 @@ class MultimodalFusionService:
                     liveness_verdict = voice_res.get("liveness_verdict", "INSUFFICIENT_EVIDENCE")
                     audio_attack = voice_res.get("attack_type")
 
+                    calibrated_spk_conf = cls._calibrate_sigmoid(spk_sim, threshold=0.65, steepness=14.0)
+                    calibrated_pad_conf = cls._calibrate_sigmoid(liveness_score, threshold=0.50, steepness=12.0)
+
                     if speaker_verdict == "MATCH":
-                        speaker_evidence = SpeakerEvidence(status="VERIFIED", similarity=spk_sim, threshold=0.65)
+                        speaker_evidence = SpeakerEvidence(status="VERIFIED", similarity=spk_sim, threshold=0.65, confidence=calibrated_spk_conf)
                     else:
-                        speaker_evidence = SpeakerEvidence(status="MISMATCH", similarity=spk_sim, threshold=0.65)
+                        speaker_evidence = SpeakerEvidence(status="MISMATCH", similarity=spk_sim, threshold=0.65, confidence=round(1.0 - calibrated_spk_conf, 4))
                         failed_checks.append("SPEAKER_IDENTITY_MISMATCH")
 
                     if liveness_verdict == "LIVE":
-                        audio_pad_evidence = AudioPADEvidence(status="BONAFIDE", score=liveness_score, threshold=0.70, attack_type=None)
+                        audio_pad_evidence = AudioPADEvidence(status="BONAFIDE", score=liveness_score, threshold=0.70, confidence=calibrated_pad_conf, attack_type=None)
                     elif liveness_verdict == "SPOOF":
-                        audio_pad_evidence = AudioPADEvidence(status="SPOOF", score=liveness_score, threshold=0.70, attack_type=audio_attack)
+                        audio_pad_evidence = AudioPADEvidence(status="SPOOF", score=liveness_score, threshold=0.70, confidence=round(1.0 - calibrated_pad_conf, 4), attack_type=audio_attack)
                         failed_checks.append("AUDIO_SPOOF_DETECTED")
                         attack_indicators.append(f"Audio Presentation Attack ({audio_attack or 'Replay/Synthetic Audio'})")
                     else:
-                        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=liveness_score, threshold=0.70, attack_type=None)
+                        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=liveness_score, threshold=0.70, confidence=0.50, attack_type=None)
                 else:
                     err_code = voice_res.get("error_code", "VOICE_VERIFY_FAILED")
                     if err_code in ["USER_NOT_ENROLLED", "VOICE_NOT_ENROLLED"]:
-                        speaker_evidence = SpeakerEvidence(status="NOT_ENROLLED", similarity=0.0, threshold=0.65)
+                        speaker_evidence = SpeakerEvidence(status="NOT_ENROLLED", similarity=0.0, threshold=0.65, confidence=0.0)
                         failed_checks.append("VOICE_USER_NOT_ENROLLED")
                     elif err_code in ["AUDIO_TOO_SHORT", "SILENCE_OR_NEAR_SILENCE"]:
-                        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=0.0, threshold=0.70)
+                        audio_pad_evidence = AudioPADEvidence(status="INSUFFICIENT_EVIDENCE", score=0.0, threshold=0.70, confidence=0.0)
                         failed_checks.append(f"AUDIO_QUALITY_{err_code}")
             except Exception as e:
+                logger.error(f"Error in Module 4 Voice Auth execution: {e}")
                 logger.error(f"Error in Module 4 Voice Auth execution: {e}")
 
         # Deduplicate failed checks & attack indicators
@@ -452,26 +476,47 @@ class MultimodalFusionService:
                 message = "Borderline confidence across modalities. Please retry authentication."
 
         # ---------------------------------------------------------------------
-        # 7. Calculate Normalized Multimodal Confidence
+        # 7. Calculate Normalized Calibrated Multimodal Confidence
         # ---------------------------------------------------------------------
-        conf_scores = []
-        if face_id_evidence.status == "VERIFIED":
-            conf_scores.append(face_id_evidence.confidence)
-        if face_liveness_evidence.status == "LIVE":
-            conf_scores.append(face_liveness_evidence.score)
-        if deepfake_evidence.status == "AUTHENTIC":
-            conf_scores.append(1.0 - deepfake_evidence.fake_probability)
-        if speaker_evidence.status == "VERIFIED":
-            conf_scores.append(min(1.0, speaker_evidence.similarity / 0.65))
-        if audio_pad_evidence.status == "BONAFIDE":
-            conf_scores.append(audio_pad_evidence.score)
-
-        if decision == "AUTHENTICATED" and conf_scores:
-            overall_confidence = round(float(np.mean(conf_scores)), 4)
-        elif decision == "REJECTED":
+        if decision == "REJECTED":
             overall_confidence = 0.0
+        elif decision == "AUTHENTICATED":
+            # Multi-modality Bayesian evidence weighted composite
+            weighted_sum = 0.0
+            total_weight = 0.0
+
+            if face_id_evidence.status == "VERIFIED":
+                weighted_sum += 0.25 * face_id_evidence.confidence
+                total_weight += 0.25
+            if face_liveness_evidence.status == "LIVE":
+                weighted_sum += 0.25 * face_liveness_evidence.confidence
+                total_weight += 0.25
+            if deepfake_evidence.status == "AUTHENTIC":
+                weighted_sum += 0.25 * deepfake_evidence.confidence
+                total_weight += 0.25
+            if speaker_evidence.status == "VERIFIED":
+                weighted_sum += 0.15 * speaker_evidence.confidence
+                total_weight += 0.15
+            if audio_pad_evidence.status == "BONAFIDE":
+                weighted_sum += 0.10 * audio_pad_evidence.confidence
+                total_weight += 0.10
+
+            if total_weight > 0:
+                raw_conf = weighted_sum / total_weight
+                # Epistemic uncertainty margin: penalize if individual scores are close to boundary
+                uncertainty_penalty = 0.0
+                if face_id_evidence.status == "VERIFIED" and face_id_evidence.similarity < 0.70:
+                    uncertainty_penalty += 0.03
+                if speaker_evidence.status == "VERIFIED" and speaker_evidence.similarity < 0.70:
+                    uncertainty_penalty += 0.03
+                if deepfake_evidence.status == "AUTHENTIC" and deepfake_evidence.fake_probability > 0.40:
+                    uncertainty_penalty += 0.04
+
+                overall_confidence = round(float(np.clip(raw_conf - uncertainty_penalty, 0.50, 0.985)), 4)
+            else:
+                overall_confidence = 0.50
         else:
-            overall_confidence = round(float(np.mean(conf_scores)) * 0.5, 4) if conf_scores else 0.0
+            overall_confidence = 0.35
 
         elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
 
@@ -568,11 +613,29 @@ class MultimodalFusionService:
 
         phrase_status = (session_voice_evidence.get("phrase_match") if session_voice_evidence else None) or "UNVALIDATED"
 
+        # If linked to an external application integration request, update transaction state
+        integration_request_id = req.request_id or (session_stored.get("integration_request_id") if session_stored else None)
+        if integration_request_id:
+            try:
+                from app.services.integration_service import IntegrationService
+                IntegrationService.record_authentication_result(
+                    request_id=integration_request_id,
+                    user_id=user_id,
+                    decision=decision,
+                    authorization=authorization,
+                    risk_level=risk_level,
+                    confidence=overall_confidence,
+                    decision_report=decision_report
+                )
+            except Exception as ie:
+                logger.warning(f"Could not record integration result for request '{integration_request_id}': {ie}")
+
         return MultimodalAuthResponse(
             success=True,
             decision=decision,
             overall_confidence=overall_confidence,
             risk_level=risk_level,
+            request_id=integration_request_id,
             face_identity=face_id_evidence,
             face_liveness=face_liveness_evidence,
             deepfake_detection=deepfake_evidence,

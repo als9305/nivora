@@ -24,6 +24,7 @@ export function AuthProvider({ children }) {
       user_id: response.user_id,
       email: response.email,
       name: response.name || response.email,
+      organization: response.organization || 'Enterprise Workspace',
       requires_biometrics: Boolean(response.requires_biometrics),
       onboarding_step: onboardingStep,
     };

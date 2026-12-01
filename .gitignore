@@ -46,3 +46,40 @@ backend/.venv-ml/
 venv/
 __pycache__/
 node_modules/
+.venv/
+.venv*/
+venv/
+.venv312/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+backend/scratch/temp/
+backend/debug_*.jpg
+debug_*.jpg
+datasets/genuine/real_webcam_face.mp4
+
+# Python environments
+.venv/
+.venv*/
+.venv312/
+venv/
+__pycache__/
+*.pyc
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Debug and temporary files
+backend/scratch/
+backend/debug_*.jpg
+debug_*.jpg
+
+# Local biometric recordings and datasets
+datasets/
+
+# Local generated reports and screenshots
+docs/screenshots/

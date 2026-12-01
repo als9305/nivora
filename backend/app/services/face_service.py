@@ -26,10 +26,19 @@ class FaceService:
     """
 
     @staticmethod
-    async def enroll_face(user_id: str, images_base64: List[str]) -> Dict[str, Any]:
+    async def enroll_face(
+        user_id: str,
+        images_base64: List[str],
+        challenge: Optional[Any] = None,
+        challenge_evidence: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """
-        Enrolls a user face identity template from one or more sample images.
-        Extracts 512-d embeddings, computes centroid, AEAD encrypts, and persists.
+        Enrolls a user face identity template from multiple suitable live-camera face samples.
+        Registration strictly evaluates face quality (lighting, sharpness, resolution) and
+        single-face detection, generates the 512-d InceptionResnetV1 embedding, encrypts with
+        AES-256-GCM AEAD, and verifies database persistence.
+        Active liveness challenges are NOT performed during registration; any previous valid
+        template is preserved until replacement persistence succeeds.
         """
         start_time = time.time()
         if not user_id or not user_id.strip():
@@ -46,24 +55,53 @@ class FaceService:
                 "message": "At least one base64 image frame must be provided for enrollment."
             }
 
+        # Multi-frame requirement: Ensure sufficient suitable face samples
+        if len(images_base64) < 3:
+            return {
+                "success": False,
+                "error_code": "INSUFFICIENT_ENROLLMENT_FRAMES",
+                "message": "A minimum of 3 suitable face frames is required for face enrollment."
+            }
+
+        # Snapshot existing template so re-enrollment preserves it until replacement is saved
+        existing_template = await FaceTemplateRepository.get_template_by_user_id(user_id)
+
+        # -------------------------------------------------------------
+        # STEP 1: DECODE, SINGLE-FACE CHECK & QUALITY / EMBEDDING PIPELINE
+        # -------------------------------------------------------------
         valid_embeddings = []
         sample_reports = []
+        decoded_frames = []
+        multi_face_frames = 0
+        failure_counts: Dict[str, int] = {}
+
+        logger.info(f"[NIVORA FACE ENROLLMENT] Processing {len(images_base64)} face samples for user '{user_id}' (quality + single-face + embedding; no active liveness challenge).")
 
         for idx, img_b64 in enumerate(images_base64):
             try:
                 img_bgr = base64_to_cv2(img_b64)
+                decoded_frames.append(img_bgr)
                 res = face_model_instance.process_face_pipeline(img_bgr)
+                err_code = res.get("error_code")
+                face_count = res.get("face_count", 0)
+                if err_code in ["MULTI_FACE", "MULTIPLE_FACES_DETECTED", "MULTIPLE_FACES"] or face_count > 1:
+                    multi_face_frames += 1
+
                 sample_reports.append({
                     "sample_index": idx,
                     "pass": res["pass"],
-                    "error_code": res.get("error_code"),
+                    "face_count": face_count,
+                    "error_code": err_code,
                     "quality": res.get("quality", {})
                 })
 
                 if res["pass"] and res.get("embedding") is not None:
                     valid_embeddings.append(res["embedding"])
+                elif err_code:
+                    failure_counts[err_code] = failure_counts.get(err_code, 0) + 1
             except Exception as e:
                 logger.error(f"Error processing enrollment sample {idx}: {e}")
+                failure_counts["DECODE_ERROR"] = failure_counts.get("DECODE_ERROR", 0) + 1
                 sample_reports.append({
                     "sample_index": idx,
                     "pass": False,
@@ -71,13 +109,49 @@ class FaceService:
                     "message": str(e)
                 })
 
-        if len(valid_embeddings) == 0:
+        # Persistent multi-face check across decoded frames: single face only
+        if len(decoded_frames) >= 3:
+            has_persistent_multi, detected_count = face_model_instance.detector.has_persistent_second_face(decoded_frames[:5])
+            if has_persistent_multi:
+                return {
+                    "success": False,
+                    "error_code": "MULTIPLE_FACES_DETECTED",
+                    "message": f"Multiple faces detected ({detected_count}). Exactly one face must be visible for biometric registration.",
+                    "samples_processed": len(images_base64),
+                    "samples_valid": 0,
+                    "sample_reports": sample_reports
+                }
+
+        if multi_face_frames > 0 and len(valid_embeddings) == 0:
             return {
                 "success": False,
-                "error_code": "ENROLLMENT_QUALITY_FAILED",
-                "message": "All submitted face samples failed face detection or quality checks.",
+                "error_code": "MULTIPLE_FACES_DETECTED",
+                "message": "Multiple faces detected. Exactly one face must be present for biometric enrollment.",
                 "samples_processed": len(images_base64),
                 "samples_valid": 0,
+                "sample_reports": sample_reports
+            }
+
+        if len(valid_embeddings) < 3:
+            top_failure = max(failure_counts.items(), key=lambda kv: kv[1])[0] if failure_counts else "ENROLLMENT_QUALITY_FAILED"
+            guidance_map = {
+                "FRAME_BLURRY": "Face samples were too blurry. Hold steady and allow the camera to focus.",
+                "FRAME_TOO_BRIGHT_OR_DARK": "Lighting was too dark or too bright. Adjust lighting so your face is evenly illuminated.",
+                "FACE_TOO_SMALL": "Face was too small or off-center. Move closer and center your face in the frame.",
+                "FACE_TOO_SMALL_OR_OUTSIDE_VALID_AREA": "Face was too small or off-center. Move closer and center your face in the frame.",
+                "NO_FACE": "No clear face was detected. Look directly into the camera.",
+                "MULTIPLE_FACES": "Multiple faces detected. Ensure only you are visible in the camera frame.",
+            }
+            message = guidance_map.get(
+                top_failure,
+                f"Submitted face samples failed quality checks ({len(valid_embeddings)}/3 suitable frames). Ensure good lighting, sharp focus, and a single centered face."
+            )
+            return {
+                "success": False,
+                "error_code": top_failure if top_failure in guidance_map else "ENROLLMENT_QUALITY_FAILED",
+                "message": message,
+                "samples_processed": len(images_base64),
+                "samples_valid": len(valid_embeddings),
                 "sample_reports": sample_reports
             }
 
@@ -99,27 +173,47 @@ class FaceService:
             "sample_count": len(valid_embeddings),
             "total_submitted": len(images_base64)
         }
-        template_id = await FaceTemplateRepository.save_template(user_id, template_record)
-        persisted_template = await FaceTemplateRepository.get_template_by_user_id(user_id)
-        if not persisted_template or persisted_template.get("template_id") != template_id or "encrypted_template" not in persisted_template:
-            logger.error("Face template persistence verification failed for user '%s'.", user_id)
+        try:
+            template_id = await FaceTemplateRepository.save_template(user_id, template_record)
+            persisted_template = await FaceTemplateRepository.get_template_by_user_id(user_id)
+        except Exception as persist_err:
+            logger.error("Face template database write failed for user '%s': %s", user_id, persist_err, exc_info=True)
+            if existing_template:
+                try:
+                    await FaceTemplateRepository.restore_template(user_id, existing_template)
+                except Exception:
+                    pass
             return {
                 "success": False,
                 "error_code": "TEMPLATE_PERSISTENCE_FAILED",
-                "message": "Face template could not be confirmed in secure storage. Please capture fresh samples and try again.",
+                "message": "Unable to save encrypted face template to database. Any previous valid template has been preserved."
+            }
+
+        if not persisted_template or persisted_template.get("template_id") != template_id or "encrypted_template" not in persisted_template or "embedding" in persisted_template:
+            logger.error("Face template persistence verification failed for user '%s'. Rolling back to previous template if present.", user_id)
+            if existing_template:
+                await FaceTemplateRepository.restore_template(user_id, existing_template)
+            return {
+                "success": False,
+                "error_code": "TEMPLATE_PERSISTENCE_FAILED",
+                "message": "Face template could not be confirmed in secure storage. Previous template preserved. Please capture fresh samples and try again.",
             }
 
         elapsed_ms = round((time.time() - start_time) * 1000, 2)
 
         return {
             "success": True,
+            "status": "FACE_ENROLLED",
+            "enrolled": True,
+            "persisted": True,
             "user_id": user_id,
             "template_id": template_id,
             "samples_processed": len(images_base64),
             "samples_valid": len(valid_embeddings),
             "model_name": "InceptionResnetV1_VGGFace2",
+            "embedding_dim": len(template_embedding),
             "processing_time_ms": elapsed_ms,
-            "message": f"Face identity successfully enrolled for user '{user_id}' ({len(valid_embeddings)} valid samples).",
+            "message": f"Face identity successfully enrolled and encrypted for user '{user_id}' ({len(valid_embeddings)} suitable samples).",
             "sample_reports": sample_reports
         }
 
@@ -178,7 +272,7 @@ class FaceService:
                 raw_bytes = base64.b64decode(raw_b64)
                 pil_img = Image.open(io.BytesIO(raw_bytes))
                 fmt = pil_img.format or "JPEG"
-                
+
                 # Convert to BGR array for OpenCV
                 rgb_arr = np.array(pil_img.convert("RGB"))
                 image_bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
@@ -244,23 +338,36 @@ class FaceService:
                     "quality": {"pass": False, "reason": "MULTIPLE_REAL_FACES"},
                 }
 
-        # Process probe image frame.  A transient secondary detection in the
+        # Process probe image frame. A transient secondary detection in the
         # burst is ignored here; each accepted embedding still has exactly one
         # credible primary face after detector filtering.
         proc = face_model_instance.process_face_pipeline(image_bgr)
-        # Prefer a clean frame from the burst. This preserves the one-primary-face
-        # gate while preventing a single noisy frame from deciding the session.
-        if frames_base64 and not proc["pass"] and not has_second_face:
-            for candidate in burst_frames[1:]:
-                candidate_proc = face_model_instance.process_face_pipeline(candidate)
-                if candidate_proc["pass"]:
-                    image_bgr, proc = candidate, candidate_proc
-                    break
-        face_count = proc.get("face_count", 0)
-        logger.info(f"[NIVORA MODULE 2 TRACE] FACE_COUNT: {face_count}")
 
-        if not proc["pass"]:
-            err_code = proc.get("error_code")
+        # Collect candidate passing frames from burst to maximize alignment reliability
+        # under normal head pose, distance, and lighting variations.
+        valid_candidates = []
+        if proc["pass"]:
+            valid_candidates.append((image_bgr, proc))
+
+        if burst_frames and not has_second_face:
+            for candidate in burst_frames:
+                if len(valid_candidates) >= 3:
+                    break
+                # Skip duplicate if identical array
+                if any(np.array_equal(candidate, vc[0]) for vc in valid_candidates):
+                    continue
+                cand_proc = face_model_instance.process_face_pipeline(candidate)
+                if cand_proc["pass"]:
+                    valid_candidates.append((candidate, cand_proc))
+
+        if not valid_candidates:
+            if not proc["pass"]:
+                failed_proc = proc
+            else:
+                failed_proc = {"pass": False, "error_code": "QUALITY_INSUFFICIENT", "face_count": 0}
+
+            err_code = failed_proc.get("error_code")
+            face_count = failed_proc.get("face_count", 0)
             if face_count == 0:
                 standard_err = "FACE_TOO_SMALL" if err_code == "FACE_TOO_SMALL_OR_OUTSIDE_VALID_AREA" else "FACE_NOT_DETECTED"
             elif face_count > 1:
@@ -269,8 +376,8 @@ class FaceService:
                 standard_err = err_code
             else:
                 standard_err = "QUALITY_INSUFFICIENT"
-            
-            logger.warning(f"[NIVORA MODULE 2 BACKEND] Pipeline check failed for user '{user_id}': error_code={err_code}, message={proc.get('message')}")
+
+            logger.warning(f"[NIVORA MODULE 2 BACKEND] Pipeline check failed for user '{user_id}': error_code={err_code}, message={failed_proc.get('message')}")
             logger.info(f"[NIVORA MODULE 2 TRACE] QUALITY_RESULT: FAIL ({standard_err})")
             return {
                 "success": False,
@@ -279,9 +386,13 @@ class FaceService:
                 "similarity_score": None,
                 "face_count": face_count,
                 "error_code": standard_err,
-                "message": proc.get("message", "Probe image failed quality or face detection check."),
-                "quality": proc.get("quality", {})
+                "message": failed_proc.get("message", "Probe image failed quality or face detection check."),
+                "quality": failed_proc.get("quality", {})
             }
+
+        # Select primary candidate
+        image_bgr, proc = valid_candidates[0]
+        face_count = 1
 
         probe_embedding = proc["embedding"]
         bbox = proc.get("bbox")
@@ -339,9 +450,17 @@ class FaceService:
         template_dim = len(decrypted_embedding) if decrypted_embedding else 0
         logger.info(f"[NIVORA MODULE 2 TRACE] TEMPLATE_DIMENSION: {template_dim}")
 
-        # Compute empirical cosine similarity
-        score = face_model_instance.compute_similarity(probe_embedding, decrypted_embedding)
-        
+        # Compute empirical cosine similarity across valid burst candidates
+        candidate_scores = [
+            face_model_instance.compute_similarity(vc[1]["embedding"], decrypted_embedding)
+            for vc in valid_candidates
+        ]
+        score = max(candidate_scores) if candidate_scores else 0.0
+        best_candidate_idx = candidate_scores.index(score) if candidate_scores else 0
+        image_bgr, proc = valid_candidates[best_candidate_idx]
+        probe_embedding = proc["embedding"]
+        bbox = proc.get("bbox")
+
         # Discard decrypted embedding from memory immediately after comparison
         del decrypted_embedding
 

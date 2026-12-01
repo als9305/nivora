@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 
 /**
  * Computes gradient energy sharpness score for a canvas frame.
@@ -46,28 +46,78 @@ export const computeImageSharpness = (ctx, width, height) => {
   }
 };
 
+// Computes exact 1:1 adjacent-pixel Laplacian variance over a specified ROI,
+// matching OpenCV's cv2.Laplacian(gray, cv2.CV_64F).var() without downsampling bias.
+const computeRoiLaplacianAndBrightness = (ctx, rx, ry, rw, rh) => {
+  const safeX = Math.max(0, Math.floor(rx));
+  const safeY = Math.max(0, Math.floor(ry));
+  const safeW = Math.max(4, Math.floor(rw));
+  const safeH = Math.max(4, Math.floor(rh));
+
+  const pixels = ctx.getImageData(safeX, safeY, safeW, safeH).data;
+  const grayBuf = new Float32Array(safeW * safeH);
+  let brightnessSum = 0;
+
+  for (let i = 0, p = 0; i < pixels.length; i += 4, p++) {
+    const g = (0.299 * pixels[i]) + (0.587 * pixels[i + 1]) + (0.114 * pixels[i + 2]);
+    grayBuf[p] = g;
+    brightnessSum += g;
+  }
+
+  let count = 0;
+  let sum = 0;
+  let sumSquares = 0;
+
+  for (let y = 1; y < safeH - 1; y++) {
+    const rowOffset = y * safeW;
+    for (let x = 1; x < safeW - 1; x++) {
+      const idx = rowOffset + x;
+      const lap = (4 * grayBuf[idx]) - grayBuf[idx - 1] - grayBuf[idx + 1] - grayBuf[idx - safeW] - grayBuf[idx + safeW];
+      sum += lap;
+      sumSquares += lap * lap;
+      count += 1;
+    }
+  }
+
+  const laplacianVariance = count ? Math.max(0, (sumSquares / count) - ((sum / count) ** 2)) : 0;
+  const brightness = grayBuf.length ? (brightnessSum / grayBuf.length) : 0;
+  return { laplacianVariance, brightness };
+};
+
+/**
+ * Evaluates blur (Laplacian variance) and lighting (mean brightness) on the actual
+ * face region rather than diluting variance across the full 1280x720 background.
+ * Uses thresholds aligned with backend VideoQualityChecker (minBlurVar=50.0, brightness 40..220).
+ */
+export const computeFaceRegionQuality = (ctx, width, height, faceBox = null) => {
+  try {
+    if (faceBox && faceBox.width >= 60 && faceBox.height >= 60) {
+      return computeRoiLaplacianAndBrightness(ctx, faceBox.x, faceBox.y, faceBox.width, faceBox.height);
+    }
+    // Primary centered face-framing region (~26% width x ~46% height centered in frame)
+    const cx = width * 0.37;
+    const cy = height * 0.22;
+    const cw = width * 0.26;
+    const ch = height * 0.46;
+    return computeRoiLaplacianAndBrightness(ctx, cx, cy, cw, ch);
+  } catch (error) {
+    console.warn('[NIVORA CAMERA] Face-region quality calculation warning:', error);
+    return { laplacianVariance: 0, brightness: 0 };
+  }
+};
+
 // Approximates the backend Laplacian-variance measure only for selecting a
 // fresh live frame. The server remains authoritative for the quality decision.
 export const computeLaplacianVariance = (ctx, width, height) => {
   try {
-    const pixels = ctx.getImageData(0, 0, width, height).data;
-    const grayAt = (x, y) => {
-      const offset = (y * width + x) * 4;
-      return (0.299 * pixels[offset]) + (0.587 * pixels[offset + 1]) + (0.114 * pixels[offset + 2]);
-    };
-    let count = 0;
-    let sum = 0;
-    let sumSquares = 0;
-    // Subsampling retains focus discrimination while keeping burst capture responsive.
-    for (let y = 1; y < height - 1; y += 2) {
-      for (let x = 1; x < width - 1; x += 2) {
-        const lap = (4 * grayAt(x, y)) - grayAt(x - 1, y) - grayAt(x + 1, y) - grayAt(x, y - 1) - grayAt(x, y + 1);
-        sum += lap;
-        sumSquares += lap * lap;
-        count += 1;
-      }
-    }
-    return count ? Math.max(0, (sumSquares / count) - ((sum / count) ** 2)) : 0;
+    const { laplacianVariance } = computeRoiLaplacianAndBrightness(
+      ctx,
+      width * 0.25,
+      height * 0.15,
+      width * 0.5,
+      height * 0.7
+    );
+    return laplacianVariance;
   } catch (error) {
     console.warn('[NIVORA CAMERA] Laplacian quality calculation warning:', error);
     return 0;
@@ -82,6 +132,7 @@ export const useWebcam = () => {
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const startPromiseRef = useRef(null);
+  const sessionCounterRef = useRef(0);
   const [stream, setStream] = useState(null);
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraState, setCameraState] = useState('IDLE'); // 'IDLE' | 'CAMERA_REQUESTING' | 'CAMERA_INITIALIZING' | 'CAMERA_STABILIZING' | 'CAMERA_READY' | 'CAMERA_FAILED'
@@ -89,8 +140,10 @@ export const useWebcam = () => {
   const [cameraErrorCode, setCameraErrorCode] = useState(null);
 
   const stopCamera = useCallback(() => {
-    console.log('[NIVORA CAMERA] Stopping camera stream...');
+    sessionCounterRef.current += 1;
+    startPromiseRef.current = null;
     if (streamRef.current) {
+      console.log('[NIVORA CAMERA] Stopping camera stream...');
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
     }
@@ -134,6 +187,8 @@ export const useWebcam = () => {
     // one in-flight operation so a second stream cannot replace the first.
     if (startPromiseRef.current) return startPromiseRef.current;
 
+    const sessionToken = ++sessionCounterRef.current;
+
     const startPromise = (async () => {
     console.log('[NIVORA CAMERA] Initializing single authoritative camera stream...');
     setCameraState('CAMERA_REQUESTING');
@@ -146,6 +201,7 @@ export const useWebcam = () => {
       if (video && video.srcObject === streamRef.current && video.readyState >= 2 && video.videoWidth > 0) {
         console.log('[NIVORA CAMERA] Reusing active verified camera stream.');
         await waitForFrame();
+        if (sessionToken !== sessionCounterRef.current) return null;
         setIsCameraActive(true);
         setCameraState('CAMERA_READY');
         return streamRef.current;
@@ -165,6 +221,12 @@ export const useWebcam = () => {
           video: true,
           audio: false
         });
+      }
+
+      // If stopCamera() was called while getUserMedia was resolving, clean up immediately
+      if (sessionToken !== sessionCounterRef.current) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        return null;
       }
 
       console.log(`[NIVORA CAMERA] MediaStream acquired. Video tracks: ${mediaStream.getVideoTracks().length}`);
@@ -234,6 +296,11 @@ export const useWebcam = () => {
       });
 
       console.log(`[NIVORA CAMERA] Camera stabilization complete (${renderedFrames} rendered frames verified). Dims: ${video.videoWidth}x${video.videoHeight}`);
+
+      if (sessionToken !== sessionCounterRef.current) {
+        mediaStream.getTracks().forEach(t => t.stop());
+        return null;
+      }
 
       if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         setIsCameraActive(true);
@@ -526,13 +593,11 @@ export const useWebcam = () => {
     window.addEventListener('nivora:logout', stopCamera);
     return () => {
       window.removeEventListener('nivora:logout', stopCamera);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(t => t.stop());
-      }
+      stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
 
-  return {
+  return useMemo(() => ({
     videoRef,
     canvasRef,
     stream,
@@ -547,5 +612,18 @@ export const useWebcam = () => {
     captureFrameBurst,
     captureMultiFrames,
     captureLivenessSequence
-  };
+  }), [
+    stream,
+    isCameraActive,
+    cameraState,
+    cameraError,
+    cameraErrorCode,
+    startCamera,
+    stopCamera,
+    waitForFrame,
+    captureFrame,
+    captureFrameBurst,
+    captureMultiFrames,
+    captureLivenessSequence
+  ]);
 };

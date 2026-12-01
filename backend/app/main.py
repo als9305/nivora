@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database.mongodb import connect_to_mongo, close_mongo_connection
 from app.ml.model_loader import models
-from app.routes import health, auth, verification, dashboard
+from app.routes import health, auth, verification, dashboard, auth_session, integration, integration_gateway, platform_security
 from app.utils.logging import logger
 
 @asynccontextmanager
@@ -64,6 +64,10 @@ from api.routes import multimodal as multimodal_v1
 # Include API Routers
 app.include_router(health.router)
 app.include_router(auth.router)
+app.include_router(auth_session.router)
+app.include_router(integration.router)
+app.include_router(integration_gateway.router)
+app.include_router(platform_security.router)
 app.include_router(verification.router)
 app.include_router(dashboard.router)
 app.include_router(deepfake_v1.router)

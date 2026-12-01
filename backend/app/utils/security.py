@@ -15,19 +15,28 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     except Exception:
         return False
 
-def create_jwt_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+def create_jwt_token(data: Dict[str, Any], expires_delta: Optional[Any] = None) -> str:
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
+    if expires_delta is not None:
+        if isinstance(expires_delta, (int, float)):
+            delta = timedelta(seconds=expires_delta)
+        elif isinstance(expires_delta, timedelta):
+            delta = expires_delta
+        else:
+            delta = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = datetime.now(timezone.utc) + delta
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
     return encoded_jwt
 
-def decode_jwt_token(token: str) -> Optional[Dict[str, Any]]:
+def decode_jwt_token(token: str, options: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        opts = {"verify_aud": False}
+        if options:
+            opts.update(options)
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM], options=opts)
         return payload
     except Exception:
         return None

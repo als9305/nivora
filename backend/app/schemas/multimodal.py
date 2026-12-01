@@ -32,18 +32,21 @@ class SpeakerEvidence(BaseModel):
     status: str = Field(..., description="VERIFIED, MISMATCH, UNVERIFIED, NOT_ENROLLED, INSUFFICIENT_EVIDENCE")
     similarity: float = Field(0.0, description="Speaker embedding similarity score")
     threshold: float = Field(0.65, description="Calibrated speaker match threshold")
+    confidence: float = Field(0.0, description="Speaker verification confidence score")
 
 
 class AudioPADEvidence(BaseModel):
     status: str = Field(..., description="BONAFIDE, SPOOF, INSUFFICIENT_EVIDENCE")
     score: float = Field(0.0, description="Audio Liveness score (0.0 to 1.0)")
     threshold: float = Field(0.70, description="Calibrated audio PAD threshold")
+    confidence: float = Field(0.0, description="Audio PAD presentation confidence score")
     attack_type: Optional[str] = Field(None, description="REPLAY_ATTACK, SYNTHETIC_TTS, VOICE_CLONE, None")
 
 
 class MultimodalAuthRequest(BaseModel):
     user_id: str = Field(..., description="Unique user identifier for identity verification")
     challenge_token: Optional[str] = Field(None, description="Server-generated 300s TTL single-use session challenge token")
+    request_id: Optional[str] = Field(None, description="Optional external application integration transaction/request ID")
     face_image_base64: Optional[str] = Field(None, description="Base64 encoded probe face image frame")
     face_frames_base64: Optional[List[str]] = Field(None, description="List of Base64 encoded face frames for liveness/deepfake tracking")
     audio_pcm_base64: Optional[str] = Field(None, description="Base64 encoded 16 kHz mono PCM WAV audio bytes from microphone")
@@ -54,6 +57,7 @@ class MultimodalAuthResponse(BaseModel):
     decision: str = Field(..., description="AUTHENTICATED, REJECTED, INSUFFICIENT_EVIDENCE, RETRY_REQUIRED")
     overall_confidence: float = Field(..., description="Normalized multimodal confidence score (0.0 to 1.0)")
     risk_level: str = Field(..., description="LOW, MEDIUM, HIGH")
+    request_id: Optional[str] = Field(None, description="External application integration transaction ID if applicable")
     face_identity: FaceIdentityEvidence
     face_liveness: FaceLivenessEvidence
     deepfake_detection: DeepfakeEvidence

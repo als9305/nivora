@@ -17,6 +17,7 @@ import os
 import io
 import wave
 import base64
+from unittest.mock import patch
 import numpy as np
 import torch
 import pytest
@@ -549,3 +550,86 @@ def test_phrase_verification_status_mapping_and_policy():
     res_inc = SpeechRecognitionService.evaluate_phrase("", "Sunny mango blue")
     assert res_inc["phrase_match"] == "INCONCLUSIVE"
     assert "intelligible" in res_inc["reason"].lower()
+
+
+# 20. Natural-Speech Registration (10-15s, Quality/Duration/Noise/Clipping, No Challenge Phrases)
+@pytest.mark.anyio
+async def test_voice_natural_registration_and_atomic_reenrollment():
+    """
+    Verify natural-speech voice registration:
+      - Accepts 10-15s natural speech without challenge phrases or ASR phrase matching.
+      - Encrypts and persists 192-d speaker template.
+      - Rejects short (<9.5s), clipped, or noisy audio.
+      - Preserves previous valid template on re-enrollment failure.
+    """
+    from app.database.repositories import VoiceTemplateRepository
+
+    user_id = "test_voice_natural_enroll_user"
+    await VoiceTemplateRepository.delete_template(user_id)
+
+    # 1. Valid 11-second speech-like audio (modulated frequency & amplitude)
+    sr = 16000
+    dur = 11.0
+    t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+    signal = 0.4 * np.sin(2 * np.pi * (180.0 + 30.0 * np.sin(2 * np.pi * 0.5 * t)) * t)
+    pcm = (np.clip(signal, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+    valid_11s_b64 = bytes_to_b64(buf.getvalue())
+
+    with patch(
+        "app.services.speech_recognition_service.SpeechRecognitionService.verify_challenge",
+        side_effect=AssertionError("Phrase matching must not run during voice registration!"),
+    ):
+        res = await VoiceService.enroll_voice_natural(user_id, valid_11s_b64)
+        assert res["success"] is True
+        assert res["enrolled"] is True
+        assert res["persisted"] is True
+        assert res["embedding_dim"] == 192
+        first_template_id = res["template_id"]
+
+    info = await VoiceService.get_template_info(user_id)
+    assert info["enrolled"] is True
+    assert info["template"]["encrypted"] is True
+    assert info["template"]["template_id"] == first_template_id
+
+    # 2. Reject short 3-second recording and preserve previous template
+    short_b64 = bytes_to_b64(generate_synthetic_wav(duration_sec=3.0, freq_hz=200.0))
+    res_short = await VoiceService.enroll_voice_natural(user_id, short_b64)
+    assert res_short["success"] is False
+    assert res_short["error_code"] == "AUDIO_TOO_SHORT"
+
+    preserved = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+    assert preserved is not None
+    assert preserved["template_id"] == first_template_id
+
+    # 3. Reject heavily clipped 11-second recording and preserve previous template
+    clipped_sig = np.where(np.sin(2 * np.pi * 200.0 * t) >= 0, 1.0, -1.0)
+    clipped_pcm = (clipped_sig * 32767.0).astype(np.int16)
+    cbuf = io.BytesIO()
+    with wave.open(cbuf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(clipped_pcm.tobytes())
+    res_clip = await VoiceService.enroll_voice_natural(user_id, bytes_to_b64(cbuf.getvalue()))
+    assert res_clip["success"] is False
+    assert res_clip["error_code"] == "EXCESSIVE_AUDIO_CLIPPING"
+
+    preserved_after_clip = await VoiceTemplateRepository.get_template_by_user_id(user_id)
+    assert preserved_after_clip["template_id"] == first_template_id
+
+    # 4. API route /api/v1/voice/enroll accepts single audio_base64 payload
+    api_resp = client.post("/api/v1/voice/enroll", json={
+        "user_id": user_id,
+        "audio_base64": valid_11s_b64,
+    })
+    assert api_resp.status_code == 200
+    assert api_resp.json()["success"] is True
+    assert api_resp.json()["persisted"] is True
+
+    await VoiceTemplateRepository.delete_template(user_id)

@@ -32,7 +32,7 @@ class FaceDetector:
         self.mtcnn = None
         self.onnx_net = None
         self.device_str = "cpu"
-        
+
         # 1. Initialize MTCNN as high-precision primary detector
         if _HAS_MTCNN:
             try:
@@ -151,20 +151,20 @@ class FaceDetector:
     def detect(self, frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
         """
         Detect faces in a BGR or RGB frame array.
-        
+
         Returns:
             List of bounding box tuples (x, y, w, h)
         """
         if frame is None or frame.size == 0:
             return []
-            
+
         h, w = frame.shape[:2]
         if min(h, w) < 20:
             return []
 
         # Convert to RGB for MTCNN
         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2RGB)
-        
+
         # Primary: MTCNN Detection
         if self.mtcnn is not None:
             try:
@@ -345,8 +345,9 @@ class FaceDetector:
                     all_landmarks = []
                     for frame, boxes, probs, raw_landmarks in zip(frames, boxes_list, probs_list, raw_landmarks_list):
                         if boxes is None or len(boxes) == 0:
-                            all_boxes.append([])
-                            all_landmarks.append([])
+                            fb_boxes, fb_lms = self.detect_with_landmarks(frame)
+                            all_boxes.append(fb_boxes)
+                            all_landmarks.append(fb_lms)
                             continue
                         h, w = frame.shape[:2]
                         valid_boxes = []
@@ -379,8 +380,9 @@ class FaceDetector:
                             all_boxes.append([valid_boxes[i] for i in indices])
                             all_landmarks.append([valid_landmarks[i] for i in indices])
                         else:
-                            all_boxes.append([])
-                            all_landmarks.append([])
+                            fb_boxes, fb_lms = self.detect_with_landmarks(frame)
+                            all_boxes.append(fb_boxes)
+                            all_landmarks.append(fb_lms)
                     return all_boxes, all_landmarks
             except Exception:
                 pass
@@ -399,16 +401,16 @@ class FaceDetector:
         """
         x, y, w, h = bbox
         fh, fw = frame.shape[:2]
-        
+
         # Add margin around face bbox
         pad_w = int(w * margin_pct)
         pad_h = int(h * margin_pct)
-        
+
         x1 = max(0, x - pad_w)
         y1 = max(0, y - pad_h)
         x2 = min(fw, x + w + pad_w)
         y2 = min(fh, y + h + pad_h)
-        
+
         crop_img = frame[y1:y2, x1:x2]
         if crop_img.size == 0:
             return frame

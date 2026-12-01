@@ -25,7 +25,7 @@ class UserRepository:
         user_id = str(uuid.uuid4())
         user_data["user_id"] = user_id
         user_data["created_at"] = datetime.now(timezone.utc).isoformat()
-        
+
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 await mongodb.db.users.insert_one(user_data)
@@ -64,6 +64,24 @@ class UserRepository:
 
         return _in_memory_users.get(user_id)
 
+    @staticmethod
+    async def update_user(user_id: str, update_fields: Dict[str, Any]) -> bool:
+        update_fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if user_id in _in_memory_users:
+            _in_memory_users[user_id].update(update_fields)
+            email = _in_memory_users[user_id].get("email")
+            if email and email.lower() in _in_memory_users:
+                _in_memory_users[email.lower()].update(update_fields)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.users.update_one(
+                    {"user_id": user_id},
+                    {"$set": update_fields}
+                )
+            except Exception as e:
+                logger.error(f"Failed to update user in MongoDB: {e}")
+        return True
+
 
 class FaceTemplateRepository:
     """
@@ -73,36 +91,55 @@ class FaceTemplateRepository:
     @staticmethod
     async def save_template(user_id: str, template_data: Dict[str, Any]) -> str:
         template_id = str(uuid.uuid4())
-        
+        record_copy = dict(template_data)
+        record_copy.pop("_id", None)
+
         # Extract plaintext embedding if present and perform AEAD encryption
-        raw_embedding = template_data.pop("embedding", None)
+        raw_embedding = record_copy.pop("embedding", None)
         if raw_embedding is not None:
             encrypted_payload = encrypt_template(raw_embedding)
-            template_data.update(encrypted_payload)
+            record_copy.update(encrypted_payload)
 
-        template_data["template_id"] = template_id
-        template_data["user_id"] = user_id
-        template_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if "created_at" not in template_data:
-            template_data["created_at"] = template_data["updated_at"]
+        record_copy["template_id"] = template_id
+        record_copy["user_id"] = user_id
+        record_copy["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if "created_at" not in record_copy:
+            record_copy["created_at"] = record_copy["updated_at"]
 
         # Ensure plaintext embedding key is completely removed
-        template_data.pop("embedding", None)
-
-        record_copy = dict(template_data)
-        _in_memory_face_templates[user_id] = record_copy
+        record_copy.pop("embedding", None)
 
         if mongodb.is_mongodb_connected and mongodb.db is not None:
-            try:
-                await mongodb.db.face_templates.update_one(
-                    {"user_id": user_id},
-                    {"$set": record_copy},
-                    upsert=True
-                )
-            except Exception as e:
-                logger.error(f"Failed to save face template to MongoDB: {e}. Falling back to in-memory.")
+            mongo_doc = dict(record_copy)
+            res = await mongodb.db.face_templates.update_one(
+                {"user_id": user_id},
+                {"$set": mongo_doc},
+                upsert=True
+            )
+            if not getattr(res, "acknowledged", True):
+                raise RuntimeError("MongoDB did not acknowledge face template persistence.")
 
+        _in_memory_face_templates[user_id] = dict(record_copy)
         return template_id
+
+    @staticmethod
+    async def restore_template(user_id: str, previous_doc: Optional[Dict[str, Any]]) -> bool:
+        """Restores a previously persisted encrypted template snapshot on rollback."""
+        if not previous_doc:
+            return False
+        restore_doc = dict(previous_doc)
+        restore_doc.pop("_id", None)
+        restore_doc.pop("embedding", None)
+        restore_doc["user_id"] = user_id
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            await mongodb.db.face_templates.replace_one(
+                {"user_id": user_id},
+                restore_doc,
+                upsert=True
+            )
+        _in_memory_face_templates[user_id] = dict(restore_doc)
+        return True
 
     @staticmethod
     async def get_template_by_user_id(user_id: str) -> Optional[Dict[str, Any]]:
@@ -146,36 +183,55 @@ class VoiceTemplateRepository:
     @staticmethod
     async def save_template(user_id: str, template_data: Dict[str, Any]) -> str:
         template_id = str(uuid.uuid4())
-        
+        record_copy = dict(template_data)
+        record_copy.pop("_id", None)
+
         # Extract plaintext embedding if present and perform AEAD encryption
-        raw_embedding = template_data.pop("embedding", None)
+        raw_embedding = record_copy.pop("embedding", None)
         if raw_embedding is not None:
             encrypted_payload = encrypt_template(raw_embedding)
-            template_data.update(encrypted_payload)
+            record_copy.update(encrypted_payload)
 
-        template_data["template_id"] = template_id
-        template_data["user_id"] = user_id
-        template_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if "created_at" not in template_data:
-            template_data["created_at"] = template_data["updated_at"]
+        record_copy["template_id"] = template_id
+        record_copy["user_id"] = user_id
+        record_copy["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if "created_at" not in record_copy:
+            record_copy["created_at"] = record_copy["updated_at"]
 
         # Ensure plaintext embedding key is completely removed
-        template_data.pop("embedding", None)
-
-        record_copy = dict(template_data)
-        _in_memory_voice_templates[user_id] = record_copy
+        record_copy.pop("embedding", None)
 
         if mongodb.is_mongodb_connected and mongodb.db is not None:
-            try:
-                await mongodb.db.voice_templates.update_one(
-                    {"user_id": user_id},
-                    {"$set": record_copy},
-                    upsert=True
-                )
-            except Exception as e:
-                logger.error(f"Failed to save voice template to MongoDB: {e}. Falling back to in-memory.")
+            mongo_doc = dict(record_copy)
+            res = await mongodb.db.voice_templates.update_one(
+                {"user_id": user_id},
+                {"$set": mongo_doc},
+                upsert=True
+            )
+            if not getattr(res, "acknowledged", True):
+                raise RuntimeError("MongoDB did not acknowledge voice template persistence.")
 
+        _in_memory_voice_templates[user_id] = dict(record_copy)
         return template_id
+
+    @staticmethod
+    async def restore_template(user_id: str, previous_doc: Optional[Dict[str, Any]]) -> bool:
+        """Restores a previously persisted encrypted template snapshot on rollback."""
+        if not previous_doc:
+            return False
+        restore_doc = dict(previous_doc)
+        restore_doc.pop("_id", None)
+        restore_doc.pop("embedding", None)
+        restore_doc["user_id"] = user_id
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            await mongodb.db.voice_templates.replace_one(
+                {"user_id": user_id},
+                restore_doc,
+                upsert=True
+            )
+        _in_memory_voice_templates[user_id] = dict(restore_doc)
+        return True
 
     @staticmethod
     async def get_template_by_user_id(user_id: str) -> Optional[Dict[str, Any]]:
@@ -233,7 +289,7 @@ class AuthLogRepository:
                 query = {}
                 if decision_filter and decision_filter.upper() != "ALL":
                     query["decision"] = decision_filter.upper()
-                
+
                 cursor = mongodb.db.auth_logs.find(query).sort("timestamp", -1).limit(limit)
                 logs = []
                 async for doc in cursor:
@@ -274,7 +330,7 @@ class AuthLogRepository:
         blocked = sum(1 for l in logs if l.get("decision") == "BLOCK")
         step_up = sum(1 for l in logs if l.get("decision") == "STEP-UP")
         deepfake_attacks = sum(1 for l in logs if l.get("deepfake_probability", 0) > 0.5 or l.get("attack_type") == "DEEPFAKE_ATTACK")
-        
+
         avg_risk = round(sum(l.get("risk_score", 0) for l in logs) / max(1, total), 1)
 
         return {
@@ -285,3 +341,681 @@ class AuthLogRepository:
             "deepfake_attacks_count": deepfake_attacks,
             "average_risk_score": avg_risk
         }
+
+    # Method aliases for platform security services
+    create_log = log_attempt
+    get_recent_logs = get_all_logs
+
+
+_in_memory_integration_apps: Dict[str, Dict[str, Any]] = {}
+_in_memory_integration_txs: Dict[str, Dict[str, Any]] = {}
+
+
+class IntegrationAppRepository:
+    """Repository for registered external client applications."""
+    @staticmethod
+    async def create_app(app_data: Dict[str, Any]) -> str:
+        app_id = app_data.get("app_id") or f"app_{uuid.uuid4().hex[:12]}"
+        app_data["app_id"] = app_id
+        app_data["created_at"] = datetime.now(timezone.utc).isoformat()
+
+        _in_memory_integration_apps[app_id] = dict(app_data)
+        if app_data.get("client_id"):
+            _in_memory_integration_apps[app_data["client_id"]] = dict(app_data)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.integration_apps.insert_one(dict(app_data))
+            except Exception as e:
+                logger.error(f"Failed to insert integration app to MongoDB: {e}")
+
+        return app_id
+
+    @staticmethod
+    async def get_by_client_id(client_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.integration_apps.find_one({"client_id": client_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"Failed to query integration app by client_id: {e}")
+
+        return _in_memory_integration_apps.get(client_id)
+
+    @staticmethod
+    async def get_by_app_id(app_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.integration_apps.find_one({"app_id": app_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"Failed to query integration app by app_id: {e}")
+
+        for k, v in _in_memory_integration_apps.items():
+            if v.get("app_id") == app_id:
+                return v
+        return None
+
+    @staticmethod
+    async def update_app(app_id: str, updates: Dict[str, Any]) -> bool:
+        updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                res = await mongodb.db.integration_apps.update_one(
+                    {"app_id": app_id},
+                    {"$set": updates}
+                )
+            except Exception as e:
+                logger.error(f"Failed to update integration app in MongoDB: {e}")
+
+        for k, v in _in_memory_integration_apps.items():
+            if v.get("app_id") == app_id:
+                v.update(updates)
+        return True
+
+    @staticmethod
+    async def rotate_secret(app_id: str, new_secret_hash: str) -> bool:
+        return await IntegrationAppRepository.update_app(app_id, {"client_secret_hash": new_secret_hash})
+
+    @staticmethod
+    async def list_apps(user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query = {"user_id": user_id} if user_id else {}
+                cursor = mongodb.db.integration_apps.find(query).sort("created_at", -1)
+                apps = []
+                async for doc in cursor:
+                    doc["_id"] = str(doc["_id"])
+                    # Never return client_secret_hash in listings
+                    doc.pop("client_secret_hash", None)
+                    apps.append(doc)
+                return apps
+            except Exception as e:
+                logger.error(f"Failed to list integration apps from MongoDB: {e}")
+
+        apps = []
+        seen = set()
+        for k, v in _in_memory_integration_apps.items():
+            aid = v.get("app_id")
+            if aid and aid not in seen:
+                seen.add(aid)
+                if not user_id or v.get("user_id") == user_id:
+                    copy_app = dict(v)
+                    copy_app.pop("client_secret_hash", None)
+                    apps.append(copy_app)
+        return apps
+
+    @staticmethod
+    async def delete_app(app_id: str) -> bool:
+        deleted = False
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                res = await mongodb.db.integration_apps.delete_one({"app_id": app_id})
+                if res.deleted_count > 0:
+                    deleted = True
+            except Exception as e:
+                logger.error(f"Failed to delete integration app from MongoDB: {e}")
+
+        to_del = [k for k, v in _in_memory_integration_apps.items() if v.get("app_id") == app_id]
+        for k in to_del:
+            del _in_memory_integration_apps[k]
+            deleted = True
+        return deleted
+
+
+class IntegrationTransactionRepository:
+    """Repository for external application authentication transactions."""
+    @staticmethod
+    async def save_transaction(tx_data: Dict[str, Any]) -> str:
+        req_id = tx_data["request_id"]
+        tx_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        _in_memory_integration_txs[req_id] = dict(tx_data)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.integration_transactions.update_one(
+                    {"request_id": req_id},
+                    {"$set": dict(tx_data)},
+                    upsert=True
+                )
+            except Exception as e:
+                logger.error(f"Failed to save integration transaction to MongoDB: {e}")
+
+        return req_id
+
+    @staticmethod
+    async def get_by_request_id(req_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.integration_transactions.find_one({"request_id": req_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"Failed to query integration transaction: {e}")
+
+        return _in_memory_integration_txs.get(req_id)
+
+    @staticmethod
+    async def get_by_session_id(session_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.integration_transactions.find_one({"session_id": session_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"Failed to query integration transaction by session_id: {e}")
+
+        for tx in _in_memory_integration_txs.values():
+            if tx.get("session_id") == session_id:
+                return tx
+        return None
+
+    @staticmethod
+    async def list_transactions(client_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query = {"client_id": client_id} if client_id else {}
+                cursor = mongodb.db.integration_transactions.find(query).sort("created_at", -1).limit(limit)
+                txs = []
+                async for doc in cursor:
+                    doc["_id"] = str(doc["_id"])
+                    txs.append(doc)
+                return txs
+            except Exception as e:
+                logger.error(f"Failed to list transactions from MongoDB: {e}")
+
+        txs = list(reversed(list(_in_memory_integration_txs.values())))
+        if client_id:
+            txs = [t for t in txs if t.get("client_id") == client_id]
+        return txs[:limit]
+
+
+_in_memory_verification_results: Dict[str, Dict[str, Any]] = {}
+_in_memory_webhook_deliveries: List[Dict[str, Any]] = []
+_in_memory_api_usage: List[Dict[str, Any]] = []
+
+
+class VerificationResultRepository:
+    """Stores and retrieves signed, immutable verification decision records."""
+    @staticmethod
+    async def save_result(result_doc: Dict[str, Any]) -> str:
+        verif_id = result_doc.get("verification_id") or f"verif_{uuid.uuid4().hex[:16]}"
+        result_doc["verification_id"] = verif_id
+        if "created_at" not in result_doc:
+            result_doc["created_at"] = datetime.now(timezone.utc).isoformat()
+        _in_memory_verification_results[verif_id] = dict(result_doc)
+        if result_doc.get("request_id"):
+            _in_memory_verification_results[result_doc["request_id"]] = dict(result_doc)
+        if result_doc.get("session_id"):
+            _in_memory_verification_results[result_doc["session_id"]] = dict(result_doc)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.verification_results.update_one(
+                    {"verification_id": verif_id},
+                    {"$set": dict(result_doc)},
+                    upsert=True
+                )
+            except Exception as e:
+                logger.error(f"Failed to save verification result to MongoDB: {e}")
+
+        return verif_id
+
+    @staticmethod
+    async def get_by_verification_id(verification_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.verification_results.find_one({
+                    "$or": [
+                        {"verification_id": verification_id},
+                        {"session_id": verification_id},
+                        {"request_id": verification_id}
+                    ]
+                })
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"Failed to query verification result: {e}")
+
+        return _in_memory_verification_results.get(verification_id)
+
+
+class WebhookDeliveryRepository:
+    """Audit log of all dispatched external application webhooks."""
+    @staticmethod
+    async def log_delivery(delivery_doc: Dict[str, Any]) -> str:
+        deliv_id = f"evt_{uuid.uuid4().hex[:16]}"
+        delivery_doc["delivery_id"] = deliv_id
+        if "timestamp" not in delivery_doc:
+            delivery_doc["timestamp"] = datetime.now(timezone.utc).isoformat()
+        _in_memory_webhook_deliveries.append(dict(delivery_doc))
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.webhook_deliveries.insert_one(dict(delivery_doc))
+            except Exception as e:
+                logger.error(f"Failed to log webhook delivery to MongoDB: {e}")
+
+        return deliv_id
+
+    @staticmethod
+    async def list_deliveries(app_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query = {"app_id": app_id} if app_id else {}
+                cursor = mongodb.db.webhook_deliveries.find(query).sort("timestamp", -1).limit(limit)
+                docs = []
+                async for d in cursor:
+                    d["_id"] = str(d["_id"])
+                    docs.append(d)
+                return docs
+            except Exception as e:
+                logger.error(f"Failed to list webhook deliveries from MongoDB: {e}")
+
+        deliveries = list(reversed(_in_memory_webhook_deliveries))
+        if app_id:
+            deliveries = [d for d in deliveries if d.get("app_id") == app_id]
+        return deliveries[:limit]
+
+
+class ApiUsageRepository:
+    """Records real API requests, status codes, and latency metrics."""
+    @staticmethod
+    async def record_request(data: Dict[str, Any]) -> None:
+        data["timestamp"] = datetime.now(timezone.utc).isoformat()
+        _in_memory_api_usage.append(dict(data))
+        if len(_in_memory_api_usage) > 1000:
+            _in_memory_api_usage.pop(0)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.api_usage.insert_one(dict(data))
+            except Exception:
+                pass
+
+    @staticmethod
+    async def get_usage_metrics(client_id: Optional[str] = None) -> Dict[str, Any]:
+        records = _in_memory_api_usage
+        if client_id:
+            records = [r for r in records if r.get("client_id") == client_id]
+
+        total_reqs = len(records)
+        status_200 = sum(1 for r in records if 200 <= r.get("status_code", 200) < 300)
+        status_4xx = sum(1 for r in records if 400 <= r.get("status_code", 200) < 500)
+        status_5xx = sum(1 for r in records if r.get("status_code", 200) >= 500)
+        avg_latency = round(sum(r.get("latency_ms", 10.0) for r in records) / max(1, total_reqs), 2)
+
+        return {
+            "total_requests": total_reqs,
+            "status_2xx": status_200,
+            "status_4xx": status_4xx,
+            "status_5xx": status_5xx,
+            "avg_latency_ms": avg_latency
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# In-Memory Stores for Expanded Real-World Capabilities
+# ─────────────────────────────────────────────────────────────────────────────
+_in_memory_tx_bindings: Dict[str, Dict[str, Any]] = {}
+_in_memory_consumed_assertions: Dict[str, Dict[str, Any]] = {}
+_in_memory_devices: Dict[str, Dict[str, Any]] = {}
+_in_memory_recovery_requests: Dict[str, Dict[str, Any]] = {}
+_in_memory_fraud_alerts: List[Dict[str, Any]] = []
+_in_memory_fraud_rules: Dict[str, Dict[str, Any]] = {}
+_in_memory_consents: Dict[str, Dict[str, Any]] = {}
+_in_memory_documents: Dict[str, Dict[str, Any]] = {}
+
+
+class TransactionBindingRepository:
+    """Stores and tracks cryptographic transaction bindings to prevent approval reuse or tampering."""
+
+    @staticmethod
+    async def save_binding(binding: Dict[str, Any]) -> str:
+        binding_id = binding.get("binding_id") or f"txb_{uuid.uuid4().hex[:12]}"
+        binding["binding_id"] = binding_id
+        if "created_at" not in binding:
+            binding["created_at"] = datetime.now(timezone.utc).isoformat()
+        binding["is_consumed"] = False
+
+        _in_memory_tx_bindings[binding_id] = dict(binding)
+        if binding.get("session_id"):
+            _in_memory_tx_bindings[binding["session_id"]] = dict(binding)
+        if binding.get("transaction_reference"):
+            _in_memory_tx_bindings[binding["transaction_reference"]] = dict(binding)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.transaction_bindings.update_one(
+                    {"binding_id": binding_id},
+                    {"$set": dict(binding)},
+                    upsert=True
+                )
+            except Exception as e:
+                logger.error(f"MongoDB save_binding error: {e}")
+        return binding_id
+
+    @staticmethod
+    async def get_by_session_or_ref(identifier: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.transaction_bindings.find_one({
+                    "$or": [
+                        {"binding_id": identifier},
+                        {"session_id": identifier},
+                        {"transaction_reference": identifier}
+                    ]
+                })
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"MongoDB get_binding error: {e}")
+        return _in_memory_tx_bindings.get(identifier)
+
+    @staticmethod
+    async def mark_consumed(binding_id: str, assertion_jti: str, consumption_meta: Optional[Dict[str, Any]] = None) -> bool:
+        """Atomically marks a transaction approval assertion as consumed to prevent replay attacks."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        consumed_record = {
+            "assertion_jti": assertion_jti,
+            "binding_id": binding_id,
+            "consumed_at": now_iso,
+            "metadata": consumption_meta or {}
+        }
+        _in_memory_consumed_assertions[assertion_jti] = consumed_record
+
+        # Update in-memory binding
+        if binding_id in _in_memory_tx_bindings:
+            _in_memory_tx_bindings[binding_id]["is_consumed"] = True
+            _in_memory_tx_bindings[binding_id]["consumed_at"] = now_iso
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.consumed_assertions.insert_one(dict(consumed_record))
+                await mongodb.db.transaction_bindings.update_one(
+                    {"binding_id": binding_id},
+                    {"$set": {"is_consumed": True, "consumed_at": now_iso}}
+                )
+            except Exception as e:
+                logger.error(f"MongoDB mark_consumed error: {e}")
+        return True
+
+    @staticmethod
+    async def is_assertion_consumed(assertion_jti: str) -> bool:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.consumed_assertions.find_one({"assertion_jti": assertion_jti})
+                if doc:
+                    return True
+            except Exception as e:
+                logger.error(f"MongoDB is_consumed error: {e}")
+        return assertion_jti in _in_memory_consumed_assertions
+
+
+class DeviceRepository:
+    """Manages secure device registration, fingerprints, and trust evaluations."""
+
+    @staticmethod
+    async def register_device(device_data: Dict[str, Any]) -> str:
+        device_id = device_data.get("device_id") or f"dev_{uuid.uuid4().hex[:12]}"
+        device_data["device_id"] = device_id
+        if "created_at" not in device_data:
+            device_data["created_at"] = datetime.now(timezone.utc).isoformat()
+        device_data["last_seen"] = device_data["created_at"]
+        device_data["trust_status"] = device_data.get("trust_status", "TRUSTED")
+
+        _in_memory_devices[device_id] = dict(device_data)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.devices.update_one(
+                    {"device_id": device_id},
+                    {"$set": dict(device_data)},
+                    upsert=True
+                )
+            except Exception as e:
+                logger.error(f"MongoDB register_device error: {e}")
+        return device_id
+
+    @staticmethod
+    async def get_device(device_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.devices.find_one({"device_id": device_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"MongoDB get_device error: {e}")
+        return _in_memory_devices.get(device_id)
+
+    @staticmethod
+    async def list_user_devices(user_id: str) -> List[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                cursor = mongodb.db.devices.find({"user_id": user_id})
+                devices = []
+                async for d in cursor:
+                    d["_id"] = str(d["_id"])
+                    devices.append(d)
+                if devices:
+                    return devices
+            except Exception as e:
+                logger.error(f"MongoDB list_user_devices error: {e}")
+        return [d for d in _in_memory_devices.values() if d.get("user_id") == user_id]
+
+    @staticmethod
+    async def update_device(device_id: str, updates: Dict[str, Any]) -> bool:
+        updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if device_id in _in_memory_devices:
+            _in_memory_devices[device_id].update(updates)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.devices.update_one(
+                    {"device_id": device_id},
+                    {"$set": updates}
+                )
+            except Exception as e:
+                logger.error(f"MongoDB update_device error: {e}")
+        return True
+
+
+class AccountRecoveryRepository:
+    """Manages multi-factor account recovery, emergency tokens, and re-enrollment audits."""
+
+    @staticmethod
+    async def create_recovery_request(req_data: Dict[str, Any]) -> str:
+        rec_id = req_data.get("recovery_id") or f"rec_{uuid.uuid4().hex[:12]}"
+        req_data["recovery_id"] = rec_id
+        req_data["created_at"] = datetime.now(timezone.utc).isoformat()
+        req_data["status"] = req_data.get("status", "PENDING_CHALLENGE")
+
+        _in_memory_recovery_requests[rec_id] = dict(req_data)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.recovery_requests.insert_one(dict(req_data))
+            except Exception as e:
+                logger.error(f"MongoDB recovery insert error: {e}")
+        return rec_id
+
+    @staticmethod
+    async def get_recovery_request(recovery_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.recovery_requests.find_one({"recovery_id": recovery_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"MongoDB get_recovery error: {e}")
+        return _in_memory_recovery_requests.get(recovery_id)
+
+    @staticmethod
+    async def update_recovery_request(recovery_id: str, updates: Dict[str, Any]) -> bool:
+        updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if recovery_id in _in_memory_recovery_requests:
+            _in_memory_recovery_requests[recovery_id].update(updates)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.recovery_requests.update_one(
+                    {"recovery_id": recovery_id},
+                    {"$set": updates}
+                )
+            except Exception as e:
+                logger.error(f"MongoDB update_recovery error: {e}")
+        return True
+
+
+class FraudAlertRepository:
+    """Stores real-time fraud alerts, anomaly detection events, and tenant-scoped rules."""
+
+    @staticmethod
+    async def create_alert(alert_data: Dict[str, Any]) -> str:
+        alert_id = alert_data.get("alert_id") or f"alt_{uuid.uuid4().hex[:12]}"
+        alert_data["alert_id"] = alert_id
+        alert_data["created_at"] = datetime.now(timezone.utc).isoformat()
+        alert_data["is_resolved"] = False
+
+        _in_memory_fraud_alerts.insert(0, dict(alert_data))
+        if len(_in_memory_fraud_alerts) > 1000:
+            _in_memory_fraud_alerts.pop()
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.fraud_alerts.insert_one(dict(alert_data))
+            except Exception as e:
+                logger.error(f"MongoDB fraud alert error: {e}")
+        return alert_id
+
+    @staticmethod
+    async def list_alerts(tenant_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query = {"tenant_id": tenant_id} if tenant_id else {}
+                cursor = mongodb.db.fraud_alerts.find(query).sort("created_at", -1).limit(limit)
+                alerts = []
+                async for a in cursor:
+                    a["_id"] = str(a["_id"])
+                    alerts.append(a)
+                if alerts:
+                    return alerts
+            except Exception as e:
+                logger.error(f"MongoDB list_alerts error: {e}")
+
+        alerts = _in_memory_fraud_alerts
+        if tenant_id:
+            alerts = [a for a in alerts if a.get("tenant_id") == tenant_id]
+        return alerts[:limit]
+
+    @staticmethod
+    async def resolve_alert(alert_id: str, resolver_notes: str) -> bool:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for a in _in_memory_fraud_alerts:
+            if a.get("alert_id") == alert_id:
+                a["is_resolved"] = True
+                a["resolved_at"] = now_iso
+                a["resolution_notes"] = resolver_notes
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.fraud_alerts.update_one(
+                    {"alert_id": alert_id},
+                    {"$set": {"is_resolved": True, "resolved_at": now_iso, "resolution_notes": resolver_notes}}
+                )
+            except Exception as e:
+                logger.error(f"MongoDB resolve_alert error: {e}")
+        return True
+
+
+class ConsentRepository:
+    """Manages BIPA/GDPR biometric consent records, retention terms, and deletion proofs."""
+
+    @staticmethod
+    async def record_consent(consent_doc: Dict[str, Any]) -> str:
+        consent_id = consent_doc.get("consent_id") or f"cns_{uuid.uuid4().hex[:12]}"
+        consent_doc["consent_id"] = consent_id
+        consent_doc["recorded_at"] = datetime.now(timezone.utc).isoformat()
+        consent_doc["is_active"] = True
+
+        _in_memory_consents[consent_doc["user_id"]] = dict(consent_doc)
+        _in_memory_consents[consent_id] = dict(consent_doc)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.biometric_consents.update_one(
+                    {"user_id": consent_doc["user_id"]},
+                    {"$set": dict(consent_doc)},
+                    upsert=True
+                )
+            except Exception as e:
+                logger.error(f"MongoDB record_consent error: {e}")
+        return consent_id
+
+    @staticmethod
+    async def get_consent(user_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.biometric_consents.find_one({"user_id": user_id, "is_active": True})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"MongoDB get_consent error: {e}")
+        doc = _in_memory_consents.get(user_id)
+        if doc and doc.get("is_active"):
+            return doc
+        return None
+
+    @staticmethod
+    async def revoke_consent(user_id: str, reason: str = "USER_REQUEST") -> bool:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if user_id in _in_memory_consents:
+            _in_memory_consents[user_id]["is_active"] = False
+            _in_memory_consents[user_id]["revoked_at"] = now_iso
+            _in_memory_consents[user_id]["revocation_reason"] = reason
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.biometric_consents.update_one(
+                    {"user_id": user_id},
+                    {"$set": {"is_active": False, "revoked_at": now_iso, "revocation_reason": reason}}
+                )
+            except Exception as e:
+                logger.error(f"MongoDB revoke_consent error: {e}")
+        return True
+
+
+class DocumentVerificationRepository:
+    """Stores OCR extraction metadata, document integrity audits, and facial cross-match results."""
+
+    @staticmethod
+    async def save_document_record(record: Dict[str, Any]) -> str:
+        doc_id = record.get("document_id") or f"doc_{uuid.uuid4().hex[:12]}"
+        record["document_id"] = doc_id
+        record["created_at"] = datetime.now(timezone.utc).isoformat()
+
+        _in_memory_documents[doc_id] = dict(record)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.document_verifications.insert_one(dict(record))
+            except Exception as e:
+                logger.error(f"MongoDB save_document error: {e}")
+        return doc_id
+
+    @staticmethod
+    async def get_document_record(doc_id: str) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.document_verifications.find_one({"document_id": doc_id})
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as e:
+                logger.error(f"MongoDB get_document error: {e}")
+        return _in_memory_documents.get(doc_id)

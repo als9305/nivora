@@ -1,214 +1,501 @@
-import React from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { 
-  ShieldAlert, 
-  ArrowRight, 
-  Cpu, 
-  Lock, 
-  FileCheck, 
-  Layers, 
+import React, { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import {
+  ShieldAlert,
+  ArrowRight,
+  Lock,
+  Layers,
   Activity,
+  CheckCircle2,
+  Mic,
+  Camera,
+  Clock,
+  ChevronRight,
+  Check,
+  Copy,
+  Building2,
   ShieldCheck,
-  Shield
+  FileCheck2,
+  Server
 } from 'lucide-react';
+import { PublicNavbar } from '../components/PublicNavbar';
+import { PublicFooter } from '../components/PublicFooter';
 
 export function LandingPage() {
-  const navigate = useNavigate();
+  const location = useLocation();
+  const [activeCodeLang, setActiveCodeLang] = useState('curl');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    if (location.hash) {
+      const target = document.querySelector(location.hash);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  }, [location.hash]);
+
+  const pythonSnippet = `import requests
+
+# Nivora Enterprise Verification Client
+response = requests.post(
+    "https://api.nivora.sec/api/v1/integration/auth/request",
+    headers={
+        "X-Nivora-Client-Id": "client_apex_9921",
+        "X-Nivora-Client-Secret": "sec_prod_ae9281...",
+        "Content-Type": "application/json"
+    },
+    json={
+        "user_id": "usr_executive_001",
+        "callback_url": "https://enterprise.portal/auth/callback"
+    }
+)
+auth_session = response.json()
+print("Verification URL:", auth_session["verification_url"])`;
+
+  const curlSnippet = `curl -X POST https://api.nivora.sec/api/v1/integration/auth/request \\
+  -H "X-Nivora-Client-Id: client_apex_9921" \\
+  -H "X-Nivora-Client-Secret: sec_prod_ae9281..." \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "user_id": "usr_executive_001",
+    "callback_url": "https://enterprise.portal/auth/callback"
+  }'`;
+
+  const handleCopyCode = () => {
+    navigator.clipboard.writeText(activeCodeLang === 'curl' ? curlSnippet : pythonSnippet);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
 
   return (
-    <div className="min-h-screen bg-[#07090e] text-gray-200 font-sans selection:bg-blue-600 selection:text-white relative overflow-hidden">
-      {/* Landing Header Navigation */}
-      <header className="sticky top-0 z-50 bg-[#07090e]/80 backdrop-blur-md border-b border-[#1f293d]">
-        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/30">
-              <Shield className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <span className="font-bold text-xl tracking-tight bg-gradient-to-r from-white via-gray-200 to-blue-400 bg-clip-text text-transparent font-mono">NIVORA</span>
-              <span className="text-[10px] ml-2 px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 font-mono border border-blue-500/30 font-semibold">ENTERPRISE</span>
-            </div>
-          </div>
-
-          <nav className="hidden md:flex items-center gap-8 text-xs font-semibold text-gray-400">
-            <a href="#how-it-works" className="hover:text-white transition-colors">How It Works</a>
-            <Link to="/security" className="hover:text-white transition-colors">Security Architecture</Link>
-            <Link to="/history" className="hover:text-white transition-colors">Audit History</Link>
-          </nav>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => navigate('/login')}
-              className="px-4 py-2 rounded-xl bg-[#0c1017] hover:bg-gray-800/80 border border-[#1f293d] text-gray-300 hover:text-white font-semibold text-xs transition-all cursor-pointer"
-            >
-              Login
-            </button>
-            <button
-              onClick={() => navigate('/auth')}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold text-xs transition-all shadow-lg shadow-blue-500/25 flex items-center gap-2 cursor-pointer"
-            >
-              <span>Start Authentication</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </header>
+    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans antialiased selection:bg-blue-600 selection:text-white flex flex-col justify-between">
+      <PublicNavbar />
 
       {/* Hero Section */}
-      <section className="max-w-7xl mx-auto px-6 pt-24 pb-16 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-        <div className="lg:col-span-7 space-y-8">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-mono font-semibold">
-            <ShieldCheck className="w-4 h-4 text-blue-400" />
-            <span>NIVORA MULTIMODAL SECURITY ENGINE ACTIVE</span>
+      <section className="max-w-7xl mx-auto px-6 pt-14 sm:pt-16 pb-14 w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold">
+              <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" />
+              <span>Enterprise Multimodal Identity Security</span>
+            </div>
+
+            <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 leading-[1.12]">
+              Identity You Can Trust. <br className="hidden sm:inline" />
+              <span className="text-blue-600">Security You Can Prove.</span>
+            </h1>
+
+            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
+              Multimodal biometric authentication, deepfake detection, and adaptive policy enforcement engineered to protect high-assurance enterprise workflows against impersonation and synthetic media attacks.
+            </p>
+
+            {/* Primary & Secondary Hero CTAs */}
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <Link
+                to="/request-demo"
+                className="px-6 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 transition flex items-center gap-2"
+              >
+                <span>Request a Demo</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+
+              <Link
+                to="/talk-to-architect"
+                className="px-6 py-3.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold shadow-xs transition flex items-center gap-2"
+              >
+                <span>Talk to an Architect</span>
+              </Link>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 pt-4 text-xs text-slate-500 border-t border-slate-200/80">
+              <div className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>Zero Plaintext Embeddings</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>PQC Dilithium-5 Signed</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>300s Session Replay Immunity</span>
+              </div>
+            </div>
           </div>
 
-          <div className="space-y-4">
-            <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight text-white font-mono leading-tight">
-              NIVORA <br />
-              <span className="bg-gradient-to-r from-blue-400 via-indigo-400 to-cyan-400 bg-clip-text text-transparent">
-                ENTERPRISE IDENTITY & AUTHENTICATION
-              </span>
-            </h1>
-            <p className="text-xl font-medium text-gray-300 leading-snug">
-              "Verify real-time biometric authenticity across Face, Voice, and Deepfake threats."
+          {/* Right Hero Graphic Card */}
+          <div className="lg:col-span-5">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-lg p-6 space-y-4 relative overflow-hidden">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-xs font-semibold text-slate-900">Verification Pipeline</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">5 Modules</span>
+              </div>
+
+              {/* Module Stepper Visualization */}
+              <div className="space-y-2.5 text-xs">
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <Camera className="w-4 h-4 text-blue-600" />
+                    <div>
+                      <p className="font-semibold text-slate-900">01. Face Identity</p>
+                      <p className="text-[11px] text-slate-500">InceptionResnetV1 (512-d)</p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Active
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <Activity className="w-4 h-4 text-blue-600" />
+                    <div>
+                      <p className="font-semibold text-slate-900">02. Face Liveness</p>
+                      <p className="text-[11px] text-slate-500">Passive FFT + Active Kinematics</p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Active
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <Mic className="w-4 h-4 text-blue-600" />
+                    <div>
+                      <p className="font-semibold text-slate-900">03. Voice Identity &amp; PAD</p>
+                      <p className="text-[11px] text-slate-500">ECAPA-TDNN 192-d Speaker</p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Active
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-blue-600" />
+                    <div>
+                      <p className="font-semibold text-slate-900">04. Deepfake Detection</p>
+                      <p className="text-[11px] text-slate-500">DeepQShield ResNeXt50 Neural</p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Active
+                  </span>
+                </div>
+
+                <div className="p-3 bg-blue-50 rounded-lg border border-blue-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <Lock className="w-4 h-4 text-blue-700" />
+                    <div>
+                      <p className="font-bold text-blue-900">05. Adaptive Security Gateway</p>
+                      <p className="text-[11px] text-blue-700">Dynamic Policy, Risk Scoring &amp; Signed PQC Assertion</p>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-blue-600 text-white shadow-xs shrink-0">
+                    Policy Engine
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Product / Modules Grid Section */}
+      <section id="product" className="max-w-7xl mx-auto px-6 py-12 w-full scroll-mt-20">
+        <div className="text-center max-w-2xl mx-auto mb-10 space-y-2">
+          <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-blue-600 px-2.5 py-1 rounded-full border border-blue-100">
+            Product Architecture
+          </span>
+          <h2 className="text-2xl font-bold text-slate-900">Five Independent Security Modules</h2>
+          <p className="text-xs text-slate-500">
+            Every authentication request passes through five empirical verification controls before enterprise access is authorized.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+              01
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Face Identity</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              512-dimensional InceptionResnetV1 embedding cosine matching against AES-256-GCM AEAD encrypted templates.
             </p>
           </div>
 
-          <p className="text-base text-gray-400 leading-relaxed max-w-2xl">
-            Nivora orchestrates multi-modal security across DeepQShield deepfake analysis, Face Identity verification, Face Liveness anti-spoofing, and Voice Authentication. Powered by post-quantum cryptographic signatures (Dilithium-5, SHA3-256), Nivora ensures zero-trust media authenticity.
-          </p>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+              02
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Face Liveness</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Multi-domain passive skin texture FFT moiré and LBP analysis combined with active kinematic head rotation challenges.
+            </p>
+          </div>
 
-          <div className="flex flex-wrap items-center gap-4 pt-2">
-            <button
-              onClick={() => navigate('/auth')}
-              className="px-7 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-base shadow-lg shadow-blue-500/25 transition-all flex items-center gap-3 cursor-pointer"
-            >
-              <span>Start Authentication</span>
-              <ArrowRight className="w-5 h-5" />
-            </button>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+              03
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Voice Identity</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Pretrained ECAPA-TDNN 192-d speaker embeddings and acoustic Presentation Attack Detection against voice cloning.
+            </p>
+          </div>
 
-            <button
-              onClick={() => navigate('/security')}
-              className="px-7 py-3.5 rounded-xl bg-[#0c1017] hover:bg-gray-800/80 border border-[#1f293d] text-gray-200 font-semibold text-base transition-all shadow-md flex items-center gap-2 cursor-pointer"
-            >
-              <span>View Security Architecture</span>
-            </button>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+              04
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Deepfake Detection</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              DeepQShield ResNeXt50 neural architecture with lattice-based feature enhancement and Dilithium-5 cryptographic signatures.
+            </p>
+          </div>
+
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+              05
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">Adaptive Security Gateway</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Dynamic policy enforcement, context-aware risk engine, issuing signed cryptographic verification assertions and webhooks.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Enterprise Solutions & API Integration Section */}
+      <section id="solutions" className="max-w-7xl mx-auto px-6 py-12 w-full border-t border-slate-200 space-y-12 scroll-mt-20">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-2 max-w-2xl">
+            <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-blue-600 px-2.5 py-1 rounded-full border border-blue-100">
+              Enterprise Solutions
+            </span>
+            <h2 className="text-2xl font-bold text-slate-900">Built for High-Consequence Identity Workflows</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deploy adaptive multimodal verification across workforce authentication, privileged approvals, and customer onboarding without disrupting legitimate users.
+            </p>
+          </div>
+          <Link
+            to="/talk-to-architect"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
+          >
+            <span>Talk to an Architect</span>
+            <ChevronRight className="w-4 h-4" />
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-2.5">
+            <Building2 className="w-5 h-5 text-blue-600" />
+            <h3 className="text-sm font-bold text-slate-900">Workforce IAM &amp; Step-Up</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Protect privileged admin consoles, helpdesk resets, and executive actions against social engineering and credential compromise.
+            </p>
+          </div>
+
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-2.5">
+            <ShieldCheck className="w-5 h-5 text-blue-600" />
+            <h3 className="text-sm font-bold text-slate-900">Transaction-Bound Auth</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Cryptographically bind live biometric proof and signed assertions to sensitive wire transfers and treasury authorizations.
+            </p>
+          </div>
+
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-2.5">
+            <FileCheck2 className="w-5 h-5 text-blue-600" />
+            <h3 className="text-sm font-bold text-slate-900">Identity &amp; Document KYC</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Pair document verification with passive + kinematic liveness checks to stop synthetic identity onboarding.
+            </p>
+          </div>
+
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-2.5">
+            <ShieldAlert className="w-5 h-5 text-blue-600" />
+            <h3 className="text-sm font-bold text-slate-900">Deepfake &amp; Voice Clone Defense</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Screen real-time video and audio sessions using DeepQShield ResNeXt50 and ECAPA-TDNN presentation attack detection.
+            </p>
           </div>
         </div>
 
-        {/* Abstract Digital Security Visual */}
-        <div className="lg:col-span-5 flex justify-center">
-          <div className="relative w-full max-w-md aspect-square rounded-3xl bg-gradient-to-br from-slate-800/90 via-[#0c1017] to-[#080b12] border border-blue-400/20 p-8 flex flex-col justify-between shadow-[0_28px_80px_-32px_rgba(37,99,235,0.72)] overflow-hidden glow-box">
-            <div className="absolute inset-0 opacity-30 pointer-events-none" style={{ backgroundImage: 'linear-gradient(rgba(96,165,250,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(96,165,250,0.12) 1px, transparent 1px)', backgroundSize: '28px 28px' }} />
-            <div className="relative z-10 flex justify-between items-center border-b border-[#1f293d] pb-4">
+        {/* Interactive Integration Snippet */}
+        <div id="integration" className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center pt-2">
+          <div className="lg:col-span-5 space-y-4">
+            <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-blue-600 px-2.5 py-1 rounded-full border border-blue-100">
+              Module 5 Integration
+            </span>
+            <h3 className="text-2xl font-bold text-slate-900">Connect NIVORA to Any Tech Stack</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Initiate authentication sessions from external applications and receive server-authoritative ALLOW/DENY decisions via cryptographically signed webhooks.
+            </p>
+            <div className="pt-2">
+              <Link
+                to="/docs"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+              >
+                <span>Read Full API Specification</span>
+                <ChevronRight className="w-4 h-4" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-slate-900 rounded-2xl p-6 text-slate-100 shadow-md">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
-                <span className="text-xs font-mono font-bold text-white">ENGINE STATUS</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveCodeLang('curl')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
+                    activeCodeLang === 'curl' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  cURL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveCodeLang('python')}
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
+                    activeCodeLang === 'python' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Python
+                </button>
               </div>
-              <span className="text-xs font-mono text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">MODULES 1–5 ACTIVE</span>
+
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="text-xs text-slate-400 hover:text-white flex items-center gap-1 transition"
+              >
+                {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+              </button>
             </div>
 
-            {/* Neural Diagram Box */}
-            <div className="relative z-10 my-auto py-4 space-y-3">
-              <div className="p-3.5 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-center justify-between text-xs font-mono">
-                <span className="text-gray-400">Module 1 Face Identity</span>
-                <span className="text-blue-400 font-bold">512-d InceptionResnetV1</span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-center justify-between text-xs font-mono">
-                <span className="text-gray-400">Module 2 Face Liveness Detection</span>
-                <span className="text-white font-bold">Passive RGB + Micro-motion</span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-center justify-between text-xs font-mono">
-                <span className="text-gray-400">Module 3 Voice Identity</span>
-                <span className="text-blue-400 font-bold">ECAPA-TDNN + Acoustic PAD</span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-center justify-between text-xs font-mono">
-                <span className="text-gray-400">Module 4 Deepfake Detection</span>
-                <span className="text-white font-bold">DeepQShield (ResNeXt50)</span>
-              </div>
-            </div>
-
-            <div className="relative z-10 flex items-center justify-between text-[11px] font-mono text-gray-400 pt-3 border-t border-[#1f293d]">
-              <span>SECURITY LEVEL</span>
-              <span className="text-emerald-400 font-bold">POST-QUANTUM DILITHIUM-5</span>
+            <div className="pt-4 overflow-x-auto text-xs font-mono text-slate-300">
+              <pre>{activeCodeLang === 'curl' ? curlSnippet : pythonSnippet}</pre>
             </div>
           </div>
         </div>
       </section>
 
-      <section className="max-w-7xl mx-auto px-6 pb-20">
-        <div className="grid grid-cols-1 sm:grid-cols-3 rounded-2xl overflow-hidden border border-slate-700/60 bg-[#0a0e16]/75 shadow-[0_20px_50px_-32px_rgba(0,0,0,0.85)]">
-          {[
-            ['05', 'Security Gates', 'Face, liveness, voice, visual analysis, fusion'],
-            ['LIVE', 'Threat Defense', 'Real-time presentation attack and deepfake detection'],
-            ['PQC', 'Audit Integrity', 'Dilithium-5 signed verification evidence'],
-          ].map(([value, label, description], index) => (
-            <div key={label} className={`p-5 sm:p-6 ${index < 2 ? 'sm:border-r border-slate-700/60' : ''} ${index > 0 ? 'border-t sm:border-t-0 border-slate-700/60' : ''}`}>
-              <div className="text-xl font-extrabold font-mono tracking-wide text-blue-300">{value}</div>
-              <div className="mt-1 text-sm font-bold text-white">{label}</div>
-              <div className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{description}</div>
+      {/* Technology & Security Section */}
+      <section id="security" className="max-w-7xl mx-auto px-6 py-12 w-full border-t border-slate-200 scroll-mt-20">
+        <div className="mb-8 space-y-2 max-w-2xl">
+          <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200">
+            Cryptographic Security
+          </span>
+          <h2 className="text-2xl font-bold text-slate-900">Zero-Trust Biometric &amp; Session Architecture</h2>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8 grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="space-y-2">
+            <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+              <Lock className="w-5 h-5" />
             </div>
-          ))}
-        </div>
-      </section>
-
-      {/* How It Works Section */}
-      <section id="how-it-works" className="py-20 border-t border-slate-700/60 bg-[#080b12]/65">
-        <div className="max-w-7xl mx-auto px-6">
-          <div className="text-center max-w-2xl mx-auto mb-16">
-            <h2 className="text-xs font-mono text-blue-400 tracking-widest uppercase mb-3 font-bold">WORKFLOW PIPELINE</h2>
-            <p className="text-3xl font-extrabold text-white font-mono">HOW IT WORKS</p>
+            <h3 className="text-base font-bold text-slate-900">AEAD Template Protection</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Zero plaintext biometrics stored on disk or database. Templates are encrypted with 256-bit AES-GCM and decrypted transiently in RAM for scoring.
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative">
-            {[
-              {
-                step: "01",
-                title: "Live Media Input",
-                desc: "Webcam video frames and microphone PCM audio captured in browser memory.",
-                icon: FileCheck
-              },
-              {
-                step: "02",
-                title: "Biometric Feature Extraction",
-                desc: "Feature extraction across Face Identity, Liveness, and Voice models.",
-                icon: Cpu
-              },
-              {
-                step: "03",
-                title: "Final Verification Engine",
-                desc: "Module 5 Final Verification orchestrates composite risk evaluation and threat overrides.",
-                icon: Activity
-              },
-              {
-                step: "04",
-                title: "PQC Verification",
-                desc: "SHA3-256 digest with Dilithium-5 digital signature audit logging.",
-                icon: Lock
-              }
-            ].map((st, i) => {
-              const Icon = st.icon;
-              return (
-                <div key={i} className="p-6 rounded-2xl bg-gradient-to-br from-slate-800/60 to-[#0c1017] border border-slate-700/70 relative group hover:border-blue-400/40 hover:-translate-y-1 transition-all shadow-[0_18px_38px_-24px_rgba(0,0,0,0.9)]">
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="text-2xl font-extrabold font-mono text-blue-400">{st.step}</span>
-                    <div className="w-10 h-10 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-center justify-center text-blue-400 shadow-inner">
-                      <Icon className="w-5 h-5 text-blue-400" />
-                    </div>
-                  </div>
-                  <h3 className="text-base font-bold text-white mb-2 font-mono">{st.title}</h3>
-                  <p className="text-xs text-gray-400 leading-relaxed">{st.desc}</p>
-                </div>
-              );
-            })}
+          <div className="space-y-2">
+            <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <Clock className="w-5 h-5" />
+            </div>
+            <h3 className="text-base font-bold text-slate-900">300s Session Security</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Server-enforced 5-minute countdown timer. Expired or already-consumed attempts are permanently rejected, stopping replay and presentation attacks.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center">
+              <Layers className="w-5 h-5" />
+            </div>
+            <h3 className="text-base font-bold text-slate-900">System Integration Layer</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Standardized OAuth 2.0 Client Credentials and API keys allow third-party portals to initiate authentication and receive signed assertions.
+            </p>
           </div>
         </div>
       </section>
 
-      {/* Footer */}
-      <footer className="py-8 border-t border-[#1f293d] text-center text-xs font-mono text-gray-500 bg-[#07090e]">
-        Nivora Enterprise Multimodal Authentication Platform — Deepfake & Biometric Security
-      </footer>
+      {/* Company & Enterprise Posture Section */}
+      <section id="company" className="max-w-7xl mx-auto px-6 py-12 w-full border-t border-slate-200 scroll-mt-20">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          <div className="lg:col-span-7 space-y-3">
+            <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-blue-600 px-2.5 py-1 rounded-full border border-blue-100">
+              Company &amp; Deployment
+            </span>
+            <h2 className="text-2xl font-bold text-slate-900">Engineered for Verifiable Enterprise Assurance</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              NIVORA delivers deterministic biometric policy governance, BIPA and GDPR consent lifecycle controls, and auditable verification telemetry for security-critical organizations.
+            </p>
+            <div className="pt-2 flex flex-wrap gap-3">
+              <Link
+                to="/talk-to-architect"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+              >
+                <span>Talk to an Architect</span>
+                <ChevronRight className="w-4 h-4" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <Server className="w-4 h-4 text-blue-600 mb-1" />
+              <p className="font-bold text-slate-900">Flexible Deployment</p>
+              <p className="text-[11px] text-slate-600">Cloud, VPC-isolated, or containerized self-hosted architectures.</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 mb-1" />
+              <p className="font-bold text-slate-900">Privacy Governance</p>
+              <p className="text-[11px] text-slate-600">Explicit biometric consent tracking and template purge controls.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Enterprise Conversion Section */}
+      <section className="max-w-7xl mx-auto px-6 py-12 w-full">
+        <div className="bg-blue-600 rounded-2xl p-8 sm:p-12 text-white flex flex-col lg:flex-row items-center justify-between gap-6 shadow-lg shadow-blue-500/20">
+          <div className="space-y-2 text-center lg:text-left">
+            <h2 className="text-2xl font-bold">Ready to Secure Your Enterprise Identity?</h2>
+            <p className="text-xs text-blue-100 max-w-xl">
+              Evaluate the 5-module defense pipeline with an enterprise walkthrough or begin workspace onboarding with full authentication controls.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 shrink-0">
+            <Link
+              to="/start-trial"
+              className="px-6 py-3 bg-white text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-xl text-xs font-bold transition shadow-sm"
+            >
+              Start Free Trial
+            </Link>
+            <Link
+              to="/request-demo"
+              className="px-6 py-3 bg-blue-700 hover:bg-blue-800 text-white border border-blue-500 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
+            >
+              <span>Request a Demo</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      <PublicFooter />
     </div>
   );
 }

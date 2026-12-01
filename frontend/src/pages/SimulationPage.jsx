@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Sidebar } from '../components/Sidebar';
 import { TopBar } from '../components/TopBar';
-import { 
-  Play, 
-  ArrowRight, 
-  CheckCircle2, 
+import {
+  Play,
+  ArrowRight,
+  CheckCircle2,
   XCircle,
   Zap
 } from 'lucide-react';
@@ -85,19 +85,19 @@ export function SimulationPage() {
   const status = getBenchmarkStatus();
 
   return (
-    <div className="flex min-h-screen bg-[#07090e] text-gray-200 font-sans">
+    <div className="flex min-h-screen bg-slate-50 text-slate-800 font-sans antialiased overflow-hidden">
       <Sidebar />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         <TopBar title="Attack Vector Simulator" subtitle="Empirical threat vector execution and Module 5 Final Verification risk engine validation" />
 
-        <main className="flex-1 p-8 space-y-8 max-w-7xl mx-auto w-full">
+        <main className="flex-1 p-6 md:p-8 space-y-6 max-w-7xl mx-auto w-full">
           <div>
-            <h2 className="text-2xl font-bold font-mono text-white flex items-center gap-2">
-              <Zap className="w-6 h-6 text-blue-400" />
-              <span>ATTACK VECTOR SIMULATOR</span>
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Zap className="w-5 h-5 text-blue-600" />
+              <span>Attack Vector Simulator</span>
             </h2>
-            <p className="text-xs text-gray-400 mt-1">
+            <p className="text-xs text-slate-500 mt-1">
               Test Module 5 Final Verification Risk Engine against synthetic deepfakes, presentation attacks, and voice clones.
             </p>
           </div>
@@ -110,24 +110,24 @@ export function SimulationPage() {
                 <button
                   key={vector.id}
                   onClick={() => setSelectedAttack(vector.id)}
-                  className={`p-4 rounded-2xl border text-left flex flex-col justify-between space-y-3 transition-all cursor-pointer ${
+                  className={`p-4 rounded-xl border text-left flex flex-col justify-between space-y-3 transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-[#0c1017] border-blue-500 text-white shadow-lg ring-2 ring-blue-500/30'
-                      : 'bg-[#0c1017] border-[#1f293d] text-gray-400 hover:border-gray-600 hover:text-white'
+                      ? 'bg-blue-50/70 border-blue-500 text-slate-900 shadow-sm ring-1 ring-blue-500/30'
+                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
                   }`}
                 >
                   <div>
                     <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-mono font-bold border mb-2 ${
-                      vector.id === 'GENUINE_USER' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
-                      vector.id === 'BORDERLINE_CASE' ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' :
-                      'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                      vector.id === 'GENUINE_USER' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                      vector.id === 'BORDERLINE_CASE' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                      'bg-rose-50 text-rose-700 border-rose-200'
                     }`}>
                       {vector.expected}
                     </span>
-                    <h3 className="text-xs font-bold text-white">{vector.name}</h3>
-                    <p className="text-[11px] text-gray-400 mt-1 leading-snug">{vector.desc}</p>
+                    <h3 className="text-xs font-bold text-slate-900">{vector.name}</h3>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">{vector.desc}</p>
                   </div>
-                  <div className="text-[10px] font-mono text-blue-400 font-bold flex items-center space-x-1">
+                  <div className="text-[10px] font-mono text-blue-600 font-bold flex items-center space-x-1">
                     <span>Select Scenario</span>
                     <ArrowRight className="w-3 h-3" />
                   </div>
@@ -137,34 +137,34 @@ export function SimulationPage() {
           </div>
 
           {/* Trigger Simulation Button */}
-          <div className="text-center">
+          <div className="text-center pt-2">
             <button
               onClick={handleRunSimulation}
               disabled={loading}
-              className="inline-flex items-center space-x-2 px-8 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-lg shadow-blue-500/25 disabled:opacity-50 transition cursor-pointer"
+              className="inline-flex items-center space-x-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-md shadow-blue-500/20 disabled:opacity-50 transition cursor-pointer"
             >
               <Play className="w-4 h-4 fill-white" />
-              <span>{loading ? "Simulating Attack Vector..." : `Run Simulation →`}</span>
+              <span>{loading ? "Simulating Attack Vector..." : `Execute Simulation Scenario`}</span>
             </button>
           </div>
 
           {/* SIMULATION RESULT BREAKDOWN */}
           {simulationResult && (
-            <div className="space-y-6 pt-4 border-t border-[#1f293d]">
-              
+            <div className="space-y-6 pt-4 border-t border-slate-200">
+
               {/* PASS / FAIL BENCHMARK STATUS HEADER */}
               {status && (
-                <div className={`p-4 rounded-xl border flex items-center justify-between font-mono ${
+                <div className={`p-4 rounded-xl border flex items-center justify-between font-mono text-xs ${
                   status.isPass
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                    : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
                 }`}>
                   <div className="flex items-center space-x-2">
-                    {status.isPass ? <CheckCircle2 className="w-5 h-5 text-emerald-400" /> : <XCircle className="w-5 h-5 text-rose-400" />}
-                    <span className="font-bold text-sm">SIMULATION TEST RESULT: {status.label}</span>
+                    {status.isPass ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <XCircle className="w-4 h-4 text-rose-600" />}
+                    <span className="font-bold">SIMULATION TEST RESULT: {status.label}</span>
                   </div>
-                  <div className="text-xs font-semibold text-gray-400">
-                    Expected Policy Match: <span className="text-white">{selectedAttack}</span>
+                  <div className="text-xs text-slate-500">
+                    Expected Policy Match: <span className="font-bold text-slate-800">{selectedAttack}</span>
                   </div>
                 </div>
               )}
@@ -178,31 +178,31 @@ export function SimulationPage() {
                   />
                 </div>
 
-                <div className="md:col-span-2 p-6 rounded-2xl bg-[#0c1017] border border-[#1f293d] shadow-2xl space-y-4">
-                  <h3 className="text-xs font-mono text-gray-400 uppercase font-bold tracking-wider">
+                <div className="md:col-span-2 p-6 rounded-xl bg-white border border-slate-200 shadow-sm space-y-4">
+                  <h3 className="text-xs font-mono text-slate-500 uppercase font-bold tracking-wider">
                     SIGNAL RISK BREAKDOWN
                   </h3>
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs font-mono">
-                    <div className="p-3 rounded-xl bg-[#07090e] border border-[#1f293d] text-center">
-                      <span className="text-[10px] text-gray-500 block">Face Identity</span>
-                      <span className="font-bold text-white">{Math.round((simulationResult.face_score || 0) * 100)}%</span>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-center">
+                      <span className="text-[10px] text-slate-500 block">Face Identity</span>
+                      <span className="font-bold text-slate-900">{Math.round((simulationResult.face_score || 0) * 100)}%</span>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#07090e] border border-[#1f293d] text-center">
-                      <span className="text-[10px] text-gray-500 block">Face Liveness Detection</span>
-                      <span className="font-bold text-white">{Math.round((simulationResult.liveness_score || 0) * 100)}%</span>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-center">
+                      <span className="text-[10px] text-slate-500 block">Face Liveness Detection</span>
+                      <span className="font-bold text-slate-900">{Math.round((simulationResult.liveness_score || 0) * 100)}%</span>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#07090e] border border-[#1f293d] text-center">
-                      <span className="text-[10px] text-gray-500 block">Voice Identity</span>
-                      <span className="font-bold text-white">{Math.round((simulationResult.voice_similarity || 0) * 100)}%</span>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-center">
+                      <span className="text-[10px] text-slate-500 block">Voice Identity</span>
+                      <span className="font-bold text-slate-900">{Math.round((simulationResult.voice_similarity || 0) * 100)}%</span>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#07090e] border border-[#1f293d] text-center">
-                      <span className="text-[10px] text-gray-500 block">Deepfake Detection</span>
-                      <span className="font-bold text-rose-400">{Math.round((simulationResult.deepfake_probability || 0) * 100)}%</span>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-center">
+                      <span className="text-[10px] text-slate-500 block">Deepfake Detection</span>
+                      <span className="font-bold text-rose-600">{Math.round((simulationResult.deepfake_probability || 0) * 100)}%</span>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#07090e] border border-[#1f293d] text-center">
-                      <span className="text-[10px] text-gray-500 block">Device Risk</span>
-                      <span className="font-bold text-white">10 / 100</span>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-center">
+                      <span className="text-[10px] text-slate-500 block">Device Risk</span>
+                      <span className="font-bold text-slate-900">10 / 100</span>
                     </div>
                   </div>
                 </div>

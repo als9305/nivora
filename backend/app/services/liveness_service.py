@@ -134,21 +134,21 @@ class LivenessService:
                         ley_x, ley_y = map(int, lm["left_eye"])
                         rey_x, rey_y = map(int, lm["right_eye"])
                         rad_y, rad_x = max(8, int(ch * 0.08)), max(12, int(cw * 0.12))
-                        
+
                         y1_l, y2_l = max(0, ley_y - rad_y), min(fh, ley_y + rad_y)
                         x1_l, x2_l = max(0, ley_x - rad_x), min(fw, ley_x + rad_x)
                         y1_r, y2_r = max(0, rey_y - rad_y), min(fh, rey_y + rad_y)
                         x1_r, x2_r = max(0, rey_x - rad_x), min(fw, rey_x + rad_x)
-                        
+
                         patch_l = cv2.cvtColor(frame[y1_l:y2_l, x1_l:x2_l], cv2.COLOR_BGR2GRAY) if frame[y1_l:y2_l, x1_l:x2_l].size > 0 else None
                         patch_r = cv2.cvtColor(frame[y1_r:y2_r, x1_r:x2_r], cv2.COLOR_BGR2GRAY) if frame[y1_r:y2_r, x1_r:x2_r].size > 0 else None
-                        
+
                         sob_l = float(np.mean(np.abs(cv2.Sobel(patch_l, cv2.CV_64F, 0, 1, ksize=3)))) if patch_l is not None and patch_l.size > 0 else 0.0
                         sob_r = float(np.mean(np.abs(cv2.Sobel(patch_r, cv2.CV_64F, 0, 1, ksize=3)))) if patch_r is not None and patch_r.size > 0 else 0.0
                         openness = (sob_l + sob_r) / 2.0
                         openness_scores.append(openness)
                         continue
-                        
+
                 # Fallback to upper face crop region
                 eye_h_start, eye_h_end = int(0.20 * ch), int(0.52 * ch)
                 eye_w_start, eye_w_end = int(0.15 * cw), int(0.85 * cw)
@@ -217,7 +217,7 @@ class LivenessService:
 
             for i, frame in enumerate(cv2_frames):
                 fh, fw = frame.shape[:2]
-                
+
                 # Raw bbox center
                 if i < len(bboxes) and bboxes[i] is not None:
                     bx, by, bw, bh = bboxes[i]
@@ -243,7 +243,7 @@ class LivenessService:
                     le_x = lm["left_eye"][0]
                     re_x = lm["right_eye"][0]
                     ed = max(1.0, abs(re_x - le_x))
-                    
+
                     # In raw sensor coordinates, the camera faces the user.
                     # When the user turns their head to their LEFT, their nose moves
                     # towards sensor-right (larger raw x, toward their left shoulder).
@@ -252,7 +252,7 @@ class LivenessService:
                     # User turns right -> negative user_yaw (delta < 0).
                     user_yaw = ((nx - le_x) / ed) - 0.50
                     user_nx = fw - nx
-                    
+
                     user_nxs.append(user_nx)
                     user_yaws.append(user_yaw)
                 else:
@@ -275,7 +275,7 @@ class LivenessService:
             # Peak excursions across middle & final sequence
             max_left_yaw_delta = float(max(user_yaws) - init_yaw)
             max_right_yaw_delta = float(init_yaw - min(user_yaws))
-            
+
             # Displacement in user-view (turning LEFT means moving toward screen-left, so init_x - user_x > 0)
             max_left_disp = float(init_x - min(user_xs))
             max_right_disp = float(max(user_xs) - init_x)
@@ -508,7 +508,8 @@ class LivenessService:
         aux_vectors = []
         fft_ratios = []
         lbp_entropies = []
-        
+        sheen_ratios = []
+
         # Filter unusable frames by basic contrast and illumination
         candidate_frames = []
         for frame in cv2_frames:
@@ -538,6 +539,7 @@ class LivenessService:
                     aux_vectors.append(aux_vec)
                     fft_ratios.append(float(aux_vec[3]))
                     lbp_entropies.append(round(float(aux_vec[0] * 8.0), 3))
+                    sheen_ratios.append(MultiDomainFeatureExtractor.extract_specular_sheen_ratio(proc["face_crop"]))
         else:
             # Batched face localization and 5-point landmark extraction
             batch_boxes, batch_landmarks = global_face_detector.detect_with_landmarks_batch(candidate_frames)
@@ -556,6 +558,7 @@ class LivenessService:
                         aux_vectors.append(aux_vec)
                         fft_ratios.append(float(aux_vec[3]))
                         lbp_entropies.append(round(float(aux_vec[0] * 8.0), 3))
+                        sheen_ratios.append(MultiDomainFeatureExtractor.extract_specular_sheen_ratio(crop))
 
         total_frames = len(cv2_frames)
         valid_count = len(valid_crops)
@@ -670,10 +673,10 @@ class LivenessService:
                     if k not in frontal_indices:
                         frontal_indices.append(k)
                 frontal_indices = sorted(set(frontal_indices))
-                
+
                 if len(frontal_indices) < 2:
                     frontal_indices = sorted(range(N_eval), key=lambda i: abs(frame_yaws[i]))[:max(2, min(5, N_eval))]
-                
+
                 eval_scores = [frame_scores[i] for i in frontal_indices]
                 eval_fft = [fft_ratios[i] for i in frontal_indices] if fft_ratios else []
                 eval_lbp = [lbp_entropies[i] for i in frontal_indices] if lbp_entropies else []
@@ -684,6 +687,7 @@ class LivenessService:
 
             avg_fft = round(float(np.mean(eval_fft)), 4) if eval_fft else 0.0
             avg_lbp_entropy = round(float(np.mean(eval_lbp)), 3) if eval_lbp else 0.0
+            avg_sheen = round(float(np.mean(sheen_ratios)), 4) if sheen_ratios else 0.0
             frame_brights = [float(np.mean(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) if f.ndim == 3 else f)) for f in valid_frames]
             flicker_var = round(float(np.var(frame_brights)), 2) if len(frame_brights) > 1 else 0.0
 
@@ -693,7 +697,8 @@ class LivenessService:
                 quality_passed=True,
                 fft_ratio=avg_fft,
                 flicker_var=flicker_var,
-                lbp_entropy=avg_lbp_entropy
+                lbp_entropy=avg_lbp_entropy,
+                specular_sheen=avg_sheen
             )
 
             passive_score = verdict["score"]
@@ -730,24 +735,27 @@ class LivenessService:
             log_diag("[NIVORA LIVENESS] Challenge evidence: PASS")
             log_diag("[NIVORA MODULE3 BACKEND] Challenge evidence: NONE")
 
-        # Synthesize Final Module 3 Decision (Sections 10 & 11)
-        # Challenge requested but action incomplete / wrong -> INSUFFICIENT_EVIDENCE (genuine passive score preserved!)
+        # Synthesize Final Module 3 Decision (Defending against Print, Screen Photo, Screen Video, and 3D Masks)
+        # 1. Challenge requested but action incomplete / incorrect -> INSUFFICIENT_EVIDENCE (genuine retry path)
         if challenge and challenge_res_str != "PASSED":
             final_liveness = "INSUFFICIENT_EVIDENCE"
             attack_type = None
             evidence_state_desc = f"Liveness challenge '{challenge}' not completed ({challenge_res_str}, observed: {challenge_details.get('detected_direction', 'NONE')}). Passive Score: {passive_score:.4f}."
-        # Presentation attack detected by passive model -> SPOOF
-        elif verdict.get("attack_type") in ["PRINTED_PHOTO_OR_STATIC_REPLAY", "SCREEN_VIDEO_REPLAY"] or passive_score < 0.42:
+        # 2. Presentation attack detected by physical guards or decisive low passive score (< 0.42) -> SPOOF
+        elif verdict.get("attack_type") in ["PRINTED_PHOTO_OR_STATIC_REPLAY", "SCREEN_PHOTO", "SCREEN_VIDEO_REPLAY", "3D_MASK_ATTACK"] or passive_score < 0.42:
             final_liveness = "SPOOF"
-            attack_type = verdict.get("attack_type", "PRESENTATION_ATTACK_REPLAY_OR_PRINT")
+            attack_type = verdict.get("attack_type") or "PRESENTATION_ATTACK_REPLAY_OR_PRINT"
             evidence_state_desc = f"Presentation attack detected: {attack_type} (Passive Score: {passive_score:.4f})"
-        # Bona fide live human presentation
+        # 3. Bona fide live human presentation
         elif verdict["liveness"] == "LIVE":
             final_liveness = "LIVE"
             attack_type = None
-            evidence_state_desc = f"Bona fide human presentation (Score: {passive_score:.4f} >= 0.5000, Motion: {temporal_evidence}, Challenge: {challenge_res_str})"
-        # Borderline passive score
+            evidence_state_desc = f"Bona fide human presentation (Score: {passive_score:.4f} >= {cls._aggregator.decision_threshold:.4f}, Motion: {temporal_evidence}, Challenge: {challenge_res_str})"
+        # 4. Borderline passive score (0.42 <= score < 0.50)
         else:
+            final_liveness = "INSUFFICIENT_EVIDENCE"
+            attack_type = None
+            evidence_state_desc = f"Borderline score ({passive_score:.4f} near threshold {cls._aggregator.decision_threshold:.4f}) with {temporal_evidence.lower()} motion, retry recommended"
             final_liveness = "INSUFFICIENT_EVIDENCE"
             attack_type = None
             evidence_state_desc = f"Borderline score ({passive_score:.4f} near threshold 0.5000) with {temporal_evidence.lower()} motion, retry recommended"
@@ -790,6 +798,7 @@ class LivenessService:
             "motion_delta": motion_delta,
             "fft_moire_ratio": avg_fft,
             "lbp_entropy": avg_lbp_entropy,
+            "specular_sheen": avg_sheen,
             "flicker_var": flicker_var,
             "quality_status": "PASS",
             "reason": evidence_state_desc if final_liveness != "LIVE" else verdict["reason"]

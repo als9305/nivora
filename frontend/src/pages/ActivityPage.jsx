@@ -38,37 +38,37 @@ export function ActivityPage() {
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#07090e] text-gray-200 font-sans">
+    <div className="flex min-h-screen bg-slate-50 text-slate-800 font-sans antialiased overflow-hidden">
       <Sidebar />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         <TopBar title="System Activity Log" subtitle="Real-time execution telemetry and engine event stream" />
 
-        <main className="flex-1 p-8 space-y-8 max-w-7xl mx-auto w-full">
+        <main className="flex-1 p-6 md:p-8 space-y-6 max-w-7xl mx-auto w-full">
           <div>
-            <h2 className="text-2xl font-bold font-mono text-white flex items-center gap-2">
-              <Activity className="w-6 h-6 text-blue-400" />
-              <span>SYSTEM ACTIVITY LOG</span>
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Activity className="w-5 h-5 text-blue-600" />
+              <span>System Activity Log</span>
             </h2>
-            <p className="text-xs text-gray-400 mt-1">
+            <p className="text-xs text-slate-500 mt-1">
               Live event stream of DeepQShield neural inference, adversarial testing, and PQC signing events.
             </p>
           </div>
 
-          <div className="p-6 rounded-2xl bg-[#0c1017] border border-[#1f293d] shadow-2xl space-y-6">
-            <div className="space-y-4 font-mono text-xs">
+          <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-sm space-y-4">
+            <div className="space-y-3 font-mono text-xs">
               {systemEvents.map((ev, idx) => (
-                <div key={idx} className="p-4 rounded-xl bg-[#07090e] border border-[#1f293d] flex items-start gap-4">
-                  <div className="p-2 rounded-lg bg-[#0c1017] border border-[#1f293d] text-blue-400 flex-shrink-0 mt-0.5 shadow-inner">
+                <div key={idx} className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex items-start gap-4">
+                  <div className="p-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-600 flex-shrink-0 mt-0.5 shadow-xs">
                     <Zap className="w-4 h-4" />
                   </div>
 
                   <div className="flex-1 space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-white">{ev.event}</span>
-                      <span className="text-[10px] text-gray-400 font-medium">{ev.time}</span>
+                      <span className="font-bold text-slate-900">{ev.event}</span>
+                      <span className="text-[10px] text-slate-500 font-medium">{ev.time}</span>
                     </div>
-                    <p className="text-gray-300 text-[11px]">{ev.detail}</p>
+                    <p className="text-slate-600 text-[11px]">{ev.detail}</p>
                   </div>
                 </div>
               ))}

@@ -15,6 +15,8 @@ router = APIRouter(prefix="/api/v1/face", tags=["Face Identity Module"])
 class FaceEnrollRequest(BaseModel):
     user_id: str = Field(..., description="Unique user identifier for identity enrollment.")
     images_base64: List[str] = Field(..., description="List of base64 encoded face images for enrollment.")
+    challenge: Optional[Any] = Field(None, description="Optional active challenge (e.g. TURN_LEFT, TURN_RIGHT, BLINK_TWICE).")
+    challenge_evidence: Optional[Dict[str, Any]] = Field(None, description="Optional telemetry or client landmark evidence.")
 
 
 class FaceVerifyV1Request(BaseModel):
@@ -27,12 +29,18 @@ class FaceVerifyV1Request(BaseModel):
 @router.post("/enroll")
 async def enroll_face_identity(req: FaceEnrollRequest):
     """
-    Enrolls user face identity from one or more sample images.
-    Extracts 512-d InceptionResnetV1 embeddings, checks face quality,
-    computes L2-normalized template centroid vector, and persists template.
+    Enrolls user face identity from multiple live-camera face samples.
+    Validates face quality (lighting, sharpness, resolution) and single-face
+    detection, extracts the 512-d InceptionResnetV1 embedding, encrypts with
+    AES-256-GCM AEAD, and persists the template to the database.
     """
     try:
-        res = await FaceService.enroll_face(req.user_id, req.images_base64)
+        res = await FaceService.enroll_face(
+            req.user_id,
+            req.images_base64,
+            challenge=req.challenge,
+            challenge_evidence=req.challenge_evidence
+        )
         if not res.get("success"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
