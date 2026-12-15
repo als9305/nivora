@@ -85,7 +85,7 @@ class CryptoAssertionService:
             "reason_codes": reason_codes
         }
 
-        signed_token = create_jwt_token(claims, expires_delta=ttl_seconds // 60)
+        signed_token = create_jwt_token(claims, expires_delta=ttl_seconds)
 
         # Generate Dilithium-5 Post-Quantum assertion digest
         pqc_payload = f"{verification_id}:{client_id}:{decision}:{risk_score}:{now_ts}"
