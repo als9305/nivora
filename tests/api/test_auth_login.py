@@ -1,8 +1,31 @@
 """Credential login regression tests for the production auth route."""
 
 import uuid
+import sys
+import types
 
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
+
+model_loader = types.ModuleType("app.ml.model_loader")
+model_loader.models = types.SimpleNamespace(load_all_models=lambda: None)
+sys.modules.setdefault("app.ml.model_loader", model_loader)
+
+for route_name in (
+    "app.routes.auth_session",
+    "app.routes.integration",
+    "app.routes.integration_gateway",
+    "app.routes.platform_security",
+    "app.routes.verification",
+    "api.routes.deepfake",
+    "api.routes.face",
+    "api.routes.liveness",
+    "api.routes.voice",
+    "api.routes.multimodal",
+):
+    route_module = types.ModuleType(route_name)
+    route_module.router = APIRouter()
+    sys.modules.setdefault(route_name, route_module)
 
 from backend.app.main import app
 
@@ -28,6 +51,7 @@ def test_register_then_login_uses_same_password_hash_and_user_store():
     assert body["success"] is True
     assert body["user_id"] == user_id
     assert body["email"] == email
+    assert body["token"] is None
 
 
 def test_login_rejects_wrong_password_and_unknown_user_without_session():

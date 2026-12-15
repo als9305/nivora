@@ -114,7 +114,7 @@ class TransactionBindingService:
             }
         }
 
-        signed_token = create_jwt_token(claims, expires_delta=ttl_seconds // 60)
+        signed_token = create_jwt_token(claims, expires_delta=ttl_seconds)
 
         # Dilithium-5 post-quantum signature payload with embedded transaction binding hash
         pqc_payload = f"{verification_id}:{client_id}:{decision}:{binding_hash}:{now_ts}"
