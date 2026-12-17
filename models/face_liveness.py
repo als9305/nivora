@@ -13,6 +13,10 @@ import torch.nn.functional as F
 from typing import List, Dict, Any, Tuple, Optional
 
 
+SPOOF_CLASS_INDEX = 0
+LIVE_CLASS_INDEX = 1
+
+
 class PassiveAntiSpoofNet(nn.Module):
     """
     ResNet-style Convolutional Neural Network for Passive RGB Face Anti-Spoofing.

@@ -117,9 +117,9 @@ class EnterpriseAnalyticsService:
         }
 
     @classmethod
-    async def export_audit_ledger_csv(cls, limit: int = 500) -> str:
+    async def export_audit_ledger_csv(cls, limit: int, user_id: str) -> str:
         """Exports chronological audit ledger in CSV format for compliance reviewers."""
-        logs = await AuthLogRepository.get_recent_logs(limit=limit)
+        logs = await AuthLogRepository.get_recent_logs(limit=limit, user_id=user_id)
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["Log ID", "Timestamp", "User ID", "Event Type", "Audit Details"])

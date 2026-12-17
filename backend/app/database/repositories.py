@@ -1,9 +1,13 @@
 import os
 import sys
+import hmac
+import hashlib
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from app.database import mongodb
+from app.config import settings
 from app.utils.logging import logger
 
 # Add project root to sys.path for security module
@@ -22,6 +26,10 @@ _in_memory_face_templates: Dict[str, Dict[str, Any]] = {}
 class UserRepository:
     @staticmethod
     async def create_user(user_data: Dict[str, Any]) -> str:
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         user_id = str(uuid.uuid4())
         user_data["user_id"] = user_id
         user_data["created_at"] = datetime.now(timezone.utc).isoformat()
@@ -31,7 +39,11 @@ class UserRepository:
                 await mongodb.db.users.insert_one(user_data)
                 return user_id
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not persist user account.") from e
                 logger.error(f"Failed to insert user to MongoDB: {e}. Falling back to in-memory.")
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent user storage is unavailable.")
 
         _in_memory_users[user_data["email"].lower()] = dict(user_data)
         _in_memory_users[user_id] = dict(user_data)
@@ -39,7 +51,11 @@ class UserRepository:
 
     @staticmethod
     async def get_by_email(email: str) -> Optional[Dict[str, Any]]:
-        email = email.lower()
+        email = email.strip().casefold()
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 user = await mongodb.db.users.find_one({"email": email})
@@ -47,12 +63,20 @@ class UserRepository:
                     user["_id"] = str(user["_id"])
                     return user
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not read user account.") from e
                 logger.error(f"Failed to query MongoDB by email: {e}")
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent user storage is unavailable.")
 
-        return _in_memory_users.get(email)
+        return None if requires_persistent_storage else _in_memory_users.get(email)
 
     @staticmethod
     async def get_by_id(user_id: str) -> Optional[Dict[str, Any]]:
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 user = await mongodb.db.users.find_one({"user_id": user_id})
@@ -60,26 +84,41 @@ class UserRepository:
                     user["_id"] = str(user["_id"])
                     return user
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not read user account.") from e
                 logger.error(f"Failed to query MongoDB by user_id: {e}")
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent user storage is unavailable.")
 
-        return _in_memory_users.get(user_id)
+        return None if requires_persistent_storage else _in_memory_users.get(user_id)
 
     @staticmethod
     async def update_user(user_id: str, update_fields: Dict[str, Any]) -> bool:
         update_fields["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if user_id in _in_memory_users:
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                result = await mongodb.db.users.update_one(
+                    {"user_id": user_id},
+                    {"$set": update_fields}
+                )
+                if result.matched_count != 1:
+                    return False
+            except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not update user account.") from e
+                logger.error(f"Failed to update user in MongoDB: {e}")
+                return False
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent user storage is unavailable.")
+        if not requires_persistent_storage and user_id in _in_memory_users:
             _in_memory_users[user_id].update(update_fields)
             email = _in_memory_users[user_id].get("email")
             if email and email.lower() in _in_memory_users:
                 _in_memory_users[email.lower()].update(update_fields)
-        if mongodb.is_mongodb_connected and mongodb.db is not None:
-            try:
-                await mongodb.db.users.update_one(
-                    {"user_id": user_id},
-                    {"$set": update_fields}
-                )
-            except Exception as e:
-                logger.error(f"Failed to update user in MongoDB: {e}")
         return True
 
 
@@ -160,10 +199,11 @@ class FaceTemplateRepository:
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 res = await mongodb.db.face_templates.delete_one({"user_id": user_id})
-                if res.deleted_count > 0:
-                    deleted = True
-            except Exception as e:
-                logger.error(f"Failed to delete face template from MongoDB: {e}")
+            except Exception:
+                raise RuntimeError("Could not delete the persisted face template.") from None
+            if not getattr(res, "acknowledged", True):
+                raise RuntimeError("MongoDB did not acknowledge face template deletion.")
+            deleted = res.deleted_count > 0
 
         if user_id in _in_memory_face_templates:
             del _in_memory_face_templates[user_id]
@@ -252,10 +292,11 @@ class VoiceTemplateRepository:
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 res = await mongodb.db.voice_templates.delete_one({"user_id": user_id})
-                if res.deleted_count > 0:
-                    deleted = True
-            except Exception as e:
-                logger.error(f"Failed to delete voice template from MongoDB: {e}")
+            except Exception:
+                raise RuntimeError("Could not delete the persisted voice template.") from None
+            if not getattr(res, "acknowledged", True):
+                raise RuntimeError("MongoDB did not acknowledge voice template deletion.")
+            deleted = res.deleted_count > 0
 
         if user_id in _in_memory_voice_templates:
             del _in_memory_voice_templates[user_id]
@@ -283,10 +324,16 @@ class AuthLogRepository:
         return log_id
 
     @staticmethod
-    async def get_all_logs(limit: int = 100, decision_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+    async def get_all_logs(
+        limit: int = 100,
+        decision_filter: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 query = {}
+                if user_id is not None:
+                    query["user_id"] = user_id
                 if decision_filter and decision_filter.upper() != "ALL":
                     query["decision"] = decision_filter.upper()
 
@@ -301,16 +348,21 @@ class AuthLogRepository:
 
         # Fallback in-memory
         logs = list(reversed(_in_memory_logs))
+        if user_id is not None:
+            logs = [l for l in logs if l.get("user_id") == user_id]
         if decision_filter and decision_filter.upper() != "ALL":
             filter_val = decision_filter.upper()
             logs = [l for l in logs if l.get("decision") == filter_val or l.get("attack_type") == filter_val]
         return logs[:limit]
 
     @staticmethod
-    async def get_log_by_id(log_id: str) -> Optional[Dict[str, Any]]:
+    async def get_log_by_id(log_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
-                doc = await mongodb.db.auth_logs.find_one({"id": log_id})
+                query = {"id": log_id}
+                if user_id is not None:
+                    query["user_id"] = user_id
+                doc = await mongodb.db.auth_logs.find_one(query)
                 if doc:
                     doc["_id"] = str(doc["_id"])
                     return doc
@@ -318,13 +370,13 @@ class AuthLogRepository:
                 logger.error(f"Failed to fetch log by ID from MongoDB: {e}")
 
         for l in _in_memory_logs:
-            if l.get("id") == log_id:
+            if l.get("id") == log_id and (user_id is None or l.get("user_id") == user_id):
                 return l
         return None
 
     @staticmethod
-    async def get_dashboard_stats() -> Dict[str, Any]:
-        logs = await AuthLogRepository.get_all_logs(limit=500)
+    async def get_dashboard_stats(user_id: Optional[str] = None) -> Dict[str, Any]:
+        logs = await AuthLogRepository.get_all_logs(limit=500, user_id=user_id)
         total = len(logs)
         allowed = sum(1 for l in logs if l.get("decision") == "ALLOW")
         blocked = sum(1 for l in logs if l.get("decision") == "BLOCK")
@@ -832,21 +884,34 @@ class AccountRecoveryRepository:
 
     @staticmethod
     async def create_recovery_request(req_data: Dict[str, Any]) -> str:
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         rec_id = req_data.get("recovery_id") or f"rec_{uuid.uuid4().hex[:12]}"
         req_data["recovery_id"] = rec_id
         req_data["created_at"] = datetime.now(timezone.utc).isoformat()
         req_data["status"] = req_data.get("status", "PENDING_CHALLENGE")
 
-        _in_memory_recovery_requests[rec_id] = dict(req_data)
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 await mongodb.db.recovery_requests.insert_one(dict(req_data))
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not persist account recovery request.") from e
                 logger.error(f"MongoDB recovery insert error: {e}")
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent account recovery storage is unavailable.")
+        if not requires_persistent_storage:
+            _in_memory_recovery_requests[rec_id] = dict(req_data)
         return rec_id
 
     @staticmethod
     async def get_recovery_request(recovery_id: str) -> Optional[Dict[str, Any]]:
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
                 doc = await mongodb.db.recovery_requests.find_one({"recovery_id": recovery_id})
@@ -854,23 +919,286 @@ class AccountRecoveryRepository:
                     doc["_id"] = str(doc["_id"])
                     return doc
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not read account recovery request.") from e
                 logger.error(f"MongoDB get_recovery error: {e}")
-        return _in_memory_recovery_requests.get(recovery_id)
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent account recovery storage is unavailable.")
+        return None if requires_persistent_storage else _in_memory_recovery_requests.get(recovery_id)
 
     @staticmethod
     async def update_recovery_request(recovery_id: str, updates: Dict[str, Any]) -> bool:
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if recovery_id in _in_memory_recovery_requests:
-            _in_memory_recovery_requests[recovery_id].update(updates)
+        requires_persistent_storage = (
+            settings.ENV.strip().lower() in {"production", "prod"}
+            or not settings.USE_IN_MEMORY_DB_FALLBACK
+        )
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
-                await mongodb.db.recovery_requests.update_one(
+                result = await mongodb.db.recovery_requests.update_one(
                     {"recovery_id": recovery_id},
                     {"$set": updates}
                 )
+                if result.matched_count != 1:
+                    return False
             except Exception as e:
+                if requires_persistent_storage:
+                    raise RuntimeError("Could not update account recovery request.") from e
                 logger.error(f"MongoDB update_recovery error: {e}")
+                return False
+        elif requires_persistent_storage:
+            raise RuntimeError("Persistent account recovery storage is unavailable.")
+        if not requires_persistent_storage and recovery_id in _in_memory_recovery_requests:
+            _in_memory_recovery_requests[recovery_id].update(updates)
         return True
+
+
+class AuthLifecycleRepository:
+    """Persists one-time auth challenges, revocable sessions, and rate-limit buckets."""
+
+    _memory: Dict[str, Dict[str, Any]] = {
+        "challenges": {},
+        "sessions": {},
+        "rate_limits": {},
+    }
+    _lock = threading.RLock()
+
+    @staticmethod
+    def _collection(name: str):
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            return getattr(mongodb.db, name)
+        if settings.ENV.strip().lower() in {"production", "prod"} or not settings.USE_IN_MEMORY_DB_FALLBACK:
+            raise RuntimeError("Persistent authentication storage is unavailable.")
+        return None
+
+    @classmethod
+    async def create_challenge(
+        cls,
+        token_hash: str,
+        purpose: str,
+        user_id: Optional[str],
+        expires_at: datetime,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        record = {
+            "_id": token_hash,
+            "purpose": purpose,
+            "user_id": user_id,
+            "expires_at": expires_at,
+            "metadata": metadata or {},
+            "used": False,
+            "created_at": datetime.now(timezone.utc),
+        }
+        collection = cls._collection("auth_challenges")
+        if collection is not None:
+            try:
+                await collection.insert_one(record)
+                return
+            except Exception as exc:
+                raise RuntimeError("Could not persist authentication challenge.") from exc
+        with cls._lock:
+            cls._memory["challenges"][token_hash] = record
+
+    @classmethod
+    async def consume_challenge(cls, token_hash: str, purpose: str) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        collection = cls._collection("auth_challenges")
+        if collection is not None:
+            try:
+                return await collection.find_one_and_update(
+                    {
+                        "_id": token_hash,
+                        "purpose": purpose,
+                        "used": False,
+                        "expires_at": {"$gt": now},
+                    },
+                    {"$set": {"used": True, "used_at": now}},
+                    return_document=True,
+                )
+            except Exception as exc:
+                raise RuntimeError("Could not consume authentication challenge.") from exc
+        with cls._lock:
+            record = cls._memory["challenges"].get(token_hash)
+            if (
+                not record
+                or record["purpose"] != purpose
+                or record["used"]
+                or record["expires_at"] <= now
+            ):
+                return None
+            record["used"] = True
+            record["used_at"] = now
+            return dict(record)
+
+    @classmethod
+    async def is_challenge_active(
+        cls,
+        token_hash: str,
+        purpose: str,
+        user_id: str,
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        collection = cls._collection("auth_challenges")
+        if collection is not None:
+            try:
+                return await collection.find_one({
+                    "_id": token_hash,
+                    "purpose": purpose,
+                    "user_id": user_id,
+                    "used": False,
+                    "expires_at": {"$gt": now},
+                }) is not None
+            except Exception as exc:
+                raise RuntimeError("Could not validate authentication challenge.") from exc
+        with cls._lock:
+            record = cls._memory["challenges"].get(token_hash)
+            return bool(
+                record
+                and record["purpose"] == purpose
+                and record["user_id"] == user_id
+                and not record["used"]
+                and record["expires_at"] > now
+            )
+
+    @classmethod
+    async def create_session(cls, jti: str, user_id: str, expires_at: datetime) -> None:
+        record = {
+            "_id": jti,
+            "user_id": user_id,
+            "expires_at": expires_at,
+            "revoked_at": None,
+            "created_at": datetime.now(timezone.utc),
+        }
+        collection = cls._collection("auth_sessions")
+        if collection is not None:
+            try:
+                await collection.insert_one(record)
+                return
+            except Exception as exc:
+                raise RuntimeError("Could not persist authentication session.") from exc
+        with cls._lock:
+            cls._memory["sessions"][jti] = record
+
+    @classmethod
+    async def is_session_active(cls, jti: str) -> bool:
+        now = datetime.now(timezone.utc)
+        collection = cls._collection("auth_sessions")
+        if collection is not None:
+            try:
+                return await collection.find_one({
+                    "_id": jti,
+                    "revoked_at": None,
+                    "expires_at": {"$gt": now},
+                }) is not None
+            except Exception as exc:
+                raise RuntimeError("Could not validate authentication session.") from exc
+        with cls._lock:
+            record = cls._memory["sessions"].get(jti)
+            return bool(
+                record
+                and record["revoked_at"] is None
+                and record["expires_at"] > now
+            )
+
+    @classmethod
+    async def revoke_session(cls, jti: str, user_id: Optional[str] = None) -> bool:
+        now = datetime.now(timezone.utc)
+        query: Dict[str, Any] = {"_id": jti, "revoked_at": None}
+        if user_id is not None:
+            query["user_id"] = user_id
+        collection = cls._collection("auth_sessions")
+        if collection is not None:
+            try:
+                result = await collection.update_one(query, {"$set": {"revoked_at": now}})
+                return result.modified_count == 1
+            except Exception as exc:
+                raise RuntimeError("Could not revoke authentication session.") from exc
+        with cls._lock:
+            record = cls._memory["sessions"].get(jti)
+            if not record or record["revoked_at"] is not None:
+                return False
+            if user_id is not None and record["user_id"] != user_id:
+                return False
+            record["revoked_at"] = now
+            return True
+
+    @classmethod
+    async def revoke_user_sessions(cls, user_id: str) -> None:
+        now = datetime.now(timezone.utc)
+        collection = cls._collection("auth_sessions")
+        if collection is not None:
+            try:
+                await collection.update_many(
+                    {"user_id": user_id, "revoked_at": None},
+                    {"$set": {"revoked_at": now}},
+                )
+                return
+            except Exception as exc:
+                raise RuntimeError("Could not revoke user authentication sessions.") from exc
+        with cls._lock:
+            for record in cls._memory["sessions"].values():
+                if record["user_id"] == user_id and record["revoked_at"] is None:
+                    record["revoked_at"] = now
+
+    @classmethod
+    async def revoke_user_pre_auth_challenges(cls, user_id: str) -> None:
+        now = datetime.now(timezone.utc)
+        collection = cls._collection("auth_challenges")
+        if collection is not None:
+            try:
+                await collection.update_many(
+                    {
+                        "user_id": user_id,
+                        "purpose": "pre_auth",
+                        "used": False,
+                    },
+                    {"$set": {"used": True, "used_at": now}},
+                )
+                return
+            except Exception as exc:
+                raise RuntimeError("Could not revoke user pre-authentication challenges.") from exc
+        with cls._lock:
+            for record in cls._memory["challenges"].values():
+                if (
+                    record["user_id"] == user_id
+                    and record["purpose"] == "pre_auth"
+                    and not record["used"]
+                ):
+                    record["used"] = True
+                    record["used_at"] = now
+
+    @classmethod
+    async def consume_rate_limit(cls, key: str, limit: int, window_seconds: int) -> int:
+        now = datetime.now(timezone.utc)
+        bucket = int(now.timestamp()) // window_seconds
+        key_digest = hmac.new(
+            settings.JWT_SECRET.encode("utf-8"),
+            key.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        bucket_id = f"{key_digest}:{bucket}"
+        expires_at = datetime.fromtimestamp((bucket + 1) * window_seconds, timezone.utc)
+        collection = cls._collection("auth_rate_limits")
+        if collection is not None:
+            try:
+                await collection.update_one(
+                    {"_id": bucket_id},
+                    {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": expires_at}},
+                    upsert=True,
+                )
+                record = await collection.find_one({"_id": bucket_id}, {"count": 1})
+                return int(record["count"])
+            except Exception as exc:
+                raise RuntimeError("Could not persist authentication rate limit.") from exc
+        with cls._lock:
+            records = cls._memory["rate_limits"]
+            for expired_id in [
+                stored_id for stored_id, value in records.items() if value["expires_at"] <= now
+            ]:
+                records.pop(expired_id, None)
+            record = records.setdefault(bucket_id, {"count": 0, "expires_at": expires_at})
+            record["count"] += 1
+            return int(record["count"])
 
 
 class FraudAlertRepository:
@@ -915,22 +1243,28 @@ class FraudAlertRepository:
         return alerts[:limit]
 
     @staticmethod
-    async def resolve_alert(alert_id: str, resolver_notes: str) -> bool:
+    async def resolve_alert(alert_id: str, tenant_id: str, resolver_notes: str) -> bool:
         now_iso = datetime.now(timezone.utc).isoformat()
-        for a in _in_memory_fraud_alerts:
-            if a.get("alert_id") == alert_id:
-                a["is_resolved"] = True
-                a["resolved_at"] = now_iso
-                a["resolution_notes"] = resolver_notes
         if mongodb.is_mongodb_connected and mongodb.db is not None:
             try:
-                await mongodb.db.fraud_alerts.update_one(
-                    {"alert_id": alert_id},
+                result = await mongodb.db.fraud_alerts.update_one(
+                    {"alert_id": alert_id, "tenant_id": tenant_id},
                     {"$set": {"is_resolved": True, "resolved_at": now_iso, "resolution_notes": resolver_notes}}
                 )
             except Exception as e:
-                logger.error(f"MongoDB resolve_alert error: {e}")
-        return True
+                logger.error(f"MongoDB tenant-scoped resolve_alert error: {e}")
+                raise RuntimeError("Could not resolve tenant-scoped fraud alert.") from e
+            if result.matched_count != 1:
+                return False
+
+        found = False
+        for alert in _in_memory_fraud_alerts:
+            if alert.get("alert_id") == alert_id and alert.get("tenant_id") == tenant_id:
+                alert["is_resolved"] = True
+                alert["resolved_at"] = now_iso
+                alert["resolution_notes"] = resolver_notes
+                found = True
+        return found or (mongodb.is_mongodb_connected and mongodb.db is not None)
 
 
 class ConsentRepository:

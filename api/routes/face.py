@@ -3,10 +3,11 @@ Module 2 REST API Router for Face Identity Enrollment and Verification.
 Provides clean v1 endpoints for Nivora platform.
 """
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from app.services.face_service import FaceService
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 from app.utils.logging import logger
 
 router = APIRouter(prefix="/api/v1/face", tags=["Face Identity Module"])
@@ -27,7 +28,10 @@ class FaceVerifyV1Request(BaseModel):
 
 
 @router.post("/enroll")
-async def enroll_face_identity(req: FaceEnrollRequest):
+async def enroll_face_identity(
+    req: FaceEnrollRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Enrolls user face identity from multiple live-camera face samples.
     Validates face quality (lighting, sharpness, resolution) and single-face
@@ -35,6 +39,11 @@ async def enroll_face_identity(req: FaceEnrollRequest):
     AES-256-GCM AEAD, and persists the template to the database.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            req.user_id,
+            require_biometric_consent=True,
+        )
         res = await FaceService.enroll_face(
             req.user_id,
             req.images_base64,
@@ -58,12 +67,20 @@ async def enroll_face_identity(req: FaceEnrollRequest):
 
 
 @router.post("/verify")
-async def verify_face_identity(req: FaceVerifyV1Request):
+async def verify_face_identity(
+    req: FaceVerifyV1Request,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Verifies probe face image against enrolled user face template.
     Returns exact Cosine Similarity score, decision status (PASS/REJECTED), and quality report.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            req.user_id,
+            require_biometric_consent=True,
+        )
         res = await FaceService.verify_face(req.user_id, req.image_base64, req.frames_base64)
         if req.session_id:
             try:
@@ -72,6 +89,8 @@ async def verify_face_identity(req: FaceVerifyV1Request):
             except Exception as se:
                 logger.debug(f"Could not store face evidence into session: {se}")
         return res
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error in face verification: {e}", exc_info=True)
         raise HTTPException(
@@ -81,12 +100,22 @@ async def verify_face_identity(req: FaceVerifyV1Request):
 
 
 @router.get("/template/{user_id}")
-async def get_face_template_status(user_id: str):
+async def get_face_template_status(
+    user_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Queries face template enrollment status and metadata for user.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            user_id,
+            require_biometric_consent=True,
+        )
         return await FaceService.get_template_info(user_id)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error checking template status for {user_id}: {e}", exc_info=True)
         raise HTTPException(
@@ -96,12 +125,21 @@ async def get_face_template_status(user_id: str):
 
 
 @router.delete("/template/{user_id}")
-async def delete_face_template(user_id: str):
+async def delete_face_template(
+    user_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Deletes enrolled face template for specified user.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            user_id,
+        )
         return await FaceService.remove_template(user_id)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting face template for {user_id}: {e}", exc_info=True)
         raise HTTPException(

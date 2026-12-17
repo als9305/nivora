@@ -20,6 +20,7 @@ if backend_dir not in sys.path:
 
 from app.main import app
 from app.services.liveness_service import LivenessService
+from app.routes.verification import _session_signals
 from models.face_liveness import (
     PassiveAntiSpoofNet,
     MultiDomainFeatureExtractor,
@@ -50,8 +51,25 @@ def generate_face_b64(width: int = 320, height: int = 320, draw_face: bool = Tru
 
 from unittest.mock import patch
 
-def test_no_face_detected():
+
+def patch_available_test_model(monkeypatch, logits=(0.0, 2.0)):
+    import torch
+
+    class FixedLogitModel:
+        def __call__(self, images, _aux):
+            output = torch.tensor([logits], dtype=torch.float32, device=images.device)
+            return output.repeat(images.shape[0], 1)
+
+    monkeypatch.setattr(
+        LivenessService,
+        "get_model",
+        classmethod(lambda cls: FixedLogitModel()),
+    )
+
+
+def test_no_face_detected(monkeypatch):
     """Verify handling when no face is present in frame."""
+    patch_available_test_model(monkeypatch)
     empty_b64 = generate_face_b64(draw_face=False)
     with patch("backend.app.services.liveness_service.global_face_detector.process_frame", return_value={"status": "NO_FACE_DETECTED", "face_count": 0, "face_crop": None}):
         res = LivenessService.evaluate_passive_liveness([empty_b64])
@@ -59,8 +77,9 @@ def test_no_face_detected():
         assert res["liveness"] in ["SPOOF", "INSUFFICIENT_EVIDENCE"]
 
 
-def test_multiple_faces_detected():
+def test_multiple_faces_detected(monkeypatch):
     """Verify multi-face policy rejection."""
+    patch_available_test_model(monkeypatch)
     canvas = np.random.randint(90, 150, (320, 480, 3), dtype=np.uint8)
     _, buf = cv2.imencode('.jpg', canvas)
     b64 = base64.b64encode(buf.tobytes()).decode('utf-8')
@@ -79,8 +98,29 @@ def test_insufficient_frames():
     assert res["frames_analyzed"] == 0
 
 
-def test_static_photo_replay_detection():
+def test_real_liveness_service_output_fails_closed_in_authentication_contract():
+    liveness_result = LivenessService.evaluate_passive_liveness([])
+    session = {
+        "face_evidence": {"matched": True, "face_score": 0.99},
+        "liveness_evidence": liveness_result,
+        "deepfake_evidence": {"success": True, "deepfake_probability": 0.01, "model_mode": "deepqshield_v1"},
+        "voice_evidence": {
+            "success": True,
+            "final_verdict": "AUTHENTICATED",
+            "phrase_match": "MATCHED",
+            "voice_similarity": 0.99,
+            "voice_spoof_probability": 0.01,
+        },
+    }
+
+    assert liveness_result["liveness"] == "INSUFFICIENT_EVIDENCE"
+    assert liveness_result["success"] is False
+    assert _session_signals(session) is None
+
+
+def test_static_photo_replay_detection(monkeypatch):
     """Verify static photo replay rejection (micro-motion delta < threshold)."""
+    patch_available_test_model(monkeypatch)
     face_b64 = generate_face_b64(draw_face=True, offset=0)
     static_sequence = [face_b64, face_b64, face_b64, face_b64]
     
@@ -93,8 +133,9 @@ def test_static_photo_replay_detection():
         assert res["details"]["motion_delta"] < 0.20
 
 
-def test_live_moving_sequence():
+def test_live_moving_sequence(monkeypatch):
     """Verify micro-motion handling on moving sequence."""
+    patch_available_test_model(monkeypatch)
     seq = [generate_face_b64(draw_face=True, offset=i * 5) for i in range(5)]
     res = LivenessService.evaluate_passive_liveness(seq)
     assert res["success"] is True
@@ -137,8 +178,9 @@ def test_multi_domain_descriptors():
     assert "y_var" in chroma and "cb_var" in chroma and "cr_var" in chroma
 
 
-def test_liveness_api_endpoint_success():
+def test_liveness_api_endpoint_success(monkeypatch):
     """Test POST /api/v1/liveness/check REST API endpoint."""
+    patch_available_test_model(monkeypatch)
     seq = [generate_face_b64(draw_face=True, offset=i * 4) for i in range(3)]
     response = client.post("/api/v1/liveness/check", json={"frames_base64": seq, "user_id": "test_user_01"})
     assert response.status_code == 200
@@ -339,8 +381,9 @@ def test_validate_active_challenge_blink_twice():
     assert details["performed"] is True
 
 
-def test_liveness_api_with_active_challenge_insufficient():
+def test_liveness_api_with_active_challenge_insufficient(monkeypatch):
     """Test POST /api/v1/liveness/check with unperformed active challenge returns INSUFFICIENT_EVIDENCE."""
+    patch_available_test_model(monkeypatch)
     face_b64 = generate_face_b64(draw_face=True, offset=0)
     static_seq = [face_b64, face_b64, face_b64, face_b64]
 
@@ -366,8 +409,9 @@ def test_liveness_api_with_active_challenge_insufficient():
         assert "temporal_motion" in data
 
 
-def test_liveness_api_separate_evidence_and_diagnostics():
+def test_liveness_api_separate_evidence_and_diagnostics(monkeypatch):
     """Verify separate evidence return blocks: passive_liveness, temporal_motion, and challenge."""
+    patch_available_test_model(monkeypatch)
     frames_b64 = [generate_face_b64(draw_face=True, offset=i * 5) for i in range(6)]
     response = client.post("/api/v1/liveness/check", json={
         "frames_base64": frames_b64,
@@ -387,82 +431,148 @@ def test_liveness_api_separate_evidence_and_diagnostics():
     assert "landmarks_detected" in data["challenge"]
 
 
-def test_checkpoint_loads_and_changes_model_behavior():
-    """
-    Verify that the face liveness checkpoint is found and loaded regardless of CWD.
-    A freshly-initialised (random-weight) PassiveAntiSpoofNet scores random noise
-    near ~0.443 on every call (deterministic due to kaiming_normal_ init).
-    The trained checkpoint must score differently, proving the weights changed.
-    """
+def test_missing_face_checkpoint_marks_model_unavailable(monkeypatch):
+    """Without a face PAD checkpoint, liveness fails closed before classification."""
+    monkeypatch.setattr(LivenessService, "_model", None)
+    monkeypatch.setattr(LivenessService, "_model_load_attempted", False)
+    monkeypatch.setattr(
+        LivenessService, "_checkpoint_candidates", classmethod(lambda cls: [])
+    )
+
+    assert LivenessService.get_model() is None
+    result = LivenessService.evaluate_passive_liveness(
+        predecoded_frames=[np.ones((32, 32, 3), dtype=np.uint8)]
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "LIVENESS_MODEL_UNAVAILABLE"
+    assert result["liveness"] == "INSUFFICIENT_EVIDENCE"
+
+    frame = generate_face_b64()
+    api_result = client.post(
+        "/api/v1/liveness/check",
+        json={"frames_base64": [frame]},
+    )
+    assert api_result.status_code == 200
+    assert api_result.json()["success"] is False
+    assert api_result.json()["error_code"] == "LIVENESS_MODEL_UNAVAILABLE"
+
+    challenge_result = LivenessService.evaluate_challenge("TURN_LEFT", [frame])
+    assert challenge_result["success"] is False
+    assert challenge_result["status"] == "FAIL"
+    assert challenge_result["error_code"] == "LIVENESS_MODEL_UNAVAILABLE"
+
+
+def test_incompatible_face_checkpoint_marks_model_unavailable(monkeypatch):
+    """A present but incompatible checkpoint must never fall back to random weights."""
     import torch
-    import torch.nn.functional as F
+
+    checkpoint_path = "/test/liveness_best.pth"
+    monkeypatch.setattr(LivenessService, "_model", None)
+    monkeypatch.setattr(LivenessService, "_model_load_attempted", False)
+    monkeypatch.setattr(
+        LivenessService,
+        "_checkpoint_candidates",
+        classmethod(lambda cls: [checkpoint_path]),
+    )
+    monkeypatch.setattr(os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(
+        torch,
+        "load",
+        lambda *_args, **_kwargs: {"state_dict": {"voice_net.weight": torch.zeros(1)}},
+    )
+
+    assert LivenessService.get_model() is None
+    result = LivenessService.evaluate_passive_liveness(
+        predecoded_frames=[np.ones((32, 32, 3), dtype=np.uint8)]
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "LIVENESS_MODEL_UNAVAILABLE"
+
+
+def test_valid_face_checkpoint_loads_strictly_without_writing_checkpoint(monkeypatch):
+    """A valid checkpoint state is accepted and fully applied to the face model."""
+    import torch
     from models.face_liveness import PassiveAntiSpoofNet
 
-    # Random-weight model (no checkpoint)
-    random_model = PassiveAntiSpoofNet(in_channels=3, aux_dim=8, num_classes=2)
-    random_model.eval()
-    aux = torch.zeros(1, 8)
-    inp = torch.zeros(1, 3, 224, 224)
+    checkpoint_path = "/test/liveness_best.pth"
+    expected_model = PassiveAntiSpoofNet(in_channels=3, aux_dim=8, num_classes=2)
     with torch.no_grad():
-        random_score = float(F.softmax(random_model(inp, aux), dim=1)[0, 1].item())
+        expected_model.fc[-1].bias.copy_(torch.tensor([0.0, 2.0]))
 
-    # Loaded-checkpoint model via LivenessService
-    LivenessService._model = None  # force reload
-    trained_model = LivenessService.get_model()
-    trained_model.eval()
-    with torch.no_grad():
-        trained_score = float(F.softmax(trained_model(inp, aux), dim=1)[0, 1].item())
+    monkeypatch.setattr(LivenessService, "_model", None)
+    monkeypatch.setattr(LivenessService, "_model_load_attempted", False)
+    monkeypatch.setattr(
+        LivenessService,
+        "_checkpoint_candidates",
+        classmethod(lambda cls: [checkpoint_path]),
+    )
+    monkeypatch.setattr(os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(
+        torch,
+        "load",
+        lambda *_args, **_kwargs: {"state_dict": expected_model.state_dict()},
+    )
 
-    assert abs(random_score - trained_score) > 0.01, (
-        f"Checkpoint did not change model output: random={random_score:.4f} trained={trained_score:.4f}. "
-        "Checkpoint path resolution is broken."
+    loaded_model = LivenessService.get_model()
+
+    assert loaded_model is not None
+    assert all(
+        torch.equal(expected, actual)
+        for expected, actual in zip(
+            expected_model.state_dict().values(),
+            loaded_model.state_dict().values(),
+        )
     )
 
 
-def test_passive_score_class_mapping_index_1_is_live():
-    """
-    Verify that index 1 of the model softmax output represents the LIVE (bona fide) class.
-    The LivenessService uses probs[0, 1] as live_prob; this test checks class semantics.
-    A trained model given a high-texture face crop should score > 0.5 as live.
-    """
+def test_passive_score_class_mapping_index_1_is_live(monkeypatch):
+    """Face training labels and inference must consistently map class 1 to LIVE."""
     import torch
-    import torch.nn.functional as F
-    import numpy as np
-
-    LivenessService._model = None
-    model = LivenessService.get_model()
-    model.eval()
-
-    from models.face_liveness import MultiDomainFeatureExtractor
-    import cv2
-
-    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-    std_t = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
-
-    # Generate a skin-toned textured crop (realistic face-like input)
-    np.random.seed(7)
-    canvas = np.random.randint(120, 190, (224, 224, 3), dtype=np.uint8)
-    canvas[:, :, 2] = np.clip(canvas[:, :, 2].astype(int) + 40, 0, 255).astype(np.uint8)
-
-    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-    t = torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0
-    normalized = (t - mean) / std_t
-    batch = normalized.unsqueeze(0)
-    aux = torch.from_numpy(
-        MultiDomainFeatureExtractor.extract_auxiliary_vector(canvas)
-    ).unsqueeze(0)
-
-    with torch.no_grad():
-        logits = model(batch, aux)
-        probs = F.softmax(logits, dim=1)
-
-    live_prob = float(probs[0, 1].item())
-    spoof_prob = float(probs[0, 0].item())
-
-    # The live class (index 1) should be higher for a textured face crop
-    assert live_prob > spoof_prob, (
-        f"Class mapping may be inverted: live_prob={live_prob:.4f} <= spoof_prob={spoof_prob:.4f}"
+    from models.face_liveness import (
+        LIVE_CLASS_INDEX,
+        SPOOF_CLASS_INDEX,
+        MultiDomainFeatureExtractor,
     )
+
+    class FixedLogitModel:
+        def __call__(self, images, _aux):
+            return torch.tensor([[0.0, 2.0]], device=images.device).repeat(
+                images.shape[0], 1
+            )
+
+    frames = [
+        cv2.imdecode(
+            np.frombuffer(base64.b64decode(generate_face_b64(offset=i * 8)), dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        for i in range(4)
+    ]
+    crop = np.random.default_rng(7).integers(50, 180, (120, 120, 3), dtype=np.uint8)
+    monkeypatch.setattr(LivenessService, "get_model", classmethod(lambda cls: FixedLogitModel()))
+    monkeypatch.setattr(
+        "backend.app.services.liveness_service.global_face_detector.process_frame",
+        lambda *_args, **_kwargs: {
+            "status": "SINGLE_FACE_ACCEPTED",
+            "face_count": 1,
+            "face_crop": crop,
+        },
+    )
+    monkeypatch.setattr(
+        MultiDomainFeatureExtractor,
+        "extract_auxiliary_vector",
+        staticmethod(lambda _crop: np.zeros(8, dtype=np.float32)),
+    )
+    monkeypatch.setattr(
+        MultiDomainFeatureExtractor,
+        "extract_specular_sheen_ratio",
+        staticmethod(lambda _crop: 0.0),
+    )
+
+    result = LivenessService.evaluate_passive_liveness(predecoded_frames=frames)
+
+    assert (SPOOF_CLASS_INDEX, LIVE_CLASS_INDEX) == (0, 1)
+    assert result["liveness"] == "LIVE"
+    assert result["score"] > 0.5
 
 
 def test_borderline_score_produces_insufficient_evidence_not_live():

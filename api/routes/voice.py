@@ -3,10 +3,11 @@ Module 4 REST API Router for Voice Authentication & Audio Anti-Spoofing.
 Exposes clean v1 session-bound endpoints for Nivora platform at /api/v1/voice.
 """
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from app.services.voice_service import VoiceService, VoiceSessionManager
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 from app.utils.logging import logger
 
 router = APIRouter(prefix="/api/v1/voice", tags=["Voice Authentication Module"])
@@ -40,7 +41,10 @@ class VoiceVerifyRequest(BaseModel):
 
 
 @router.post("/session/start")
-async def start_voice_session(req: Optional[StartVoiceSessionRequest] = None):
+async def start_voice_session(
+    req: Optional[StartVoiceSessionRequest] = None,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Initiates a new short-lived, anti-replay authentication session.
     Generates a server-side 3-word phonetic challenge phrase (e.g., 'Blue seven river').
@@ -48,6 +52,16 @@ async def start_voice_session(req: Optional[StartVoiceSessionRequest] = None):
     try:
         user_id = req.user_id if req else None
         purpose = req.purpose if req else "VERIFY"
+        if not user_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"success": False, "error_code": "INVALID_PRE_AUTH_TOKEN", "message": "Valid pre-authentication is required."},
+            )
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            user_id,
+            require_biometric_consent=True,
+        )
         session_doc = VoiceSessionManager.create_session(user_id=user_id, purpose=purpose)
         return {
             "success": True,
@@ -56,6 +70,8 @@ async def start_voice_session(req: Optional[StartVoiceSessionRequest] = None):
             "expires_in": session_doc["expires_in"],
             "created_at": session_doc["created_at"]
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error starting voice session: {e}", exc_info=True)
         raise HTTPException(
@@ -65,12 +81,21 @@ async def start_voice_session(req: Optional[StartVoiceSessionRequest] = None):
 
 
 @router.post("/session/{session_id}/verify")
-async def verify_voice_session(session_id: str, req: VoiceSessionVerifyRequest):
+async def verify_voice_session(
+    session_id: str,
+    req: VoiceSessionVerifyRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Verifies live microphone audio recording against active session challenge and enrolled speaker template.
     One-time consumption: once verified or expired, the session is invalidated.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            req.user_id,
+            require_biometric_consent=True,
+        )
         res = await VoiceService.verify_voice(req.user_id, req.audio_base64, session_id=session_id)
         return res
     except HTTPException:
@@ -84,11 +109,19 @@ async def verify_voice_session(session_id: str, req: VoiceSessionVerifyRequest):
 
 
 @router.post("/enroll")
-async def enroll_voice_identity(req: VoiceEnrollRequest):
+async def enroll_voice_identity(
+    req: VoiceEnrollRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Enrolls speaker voice template from a natural-speech recording (10-15s) or multi-sample payload.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            req.user_id,
+            require_biometric_consent=True,
+        )
         if req.audio_base64:
             res = await VoiceService.enroll_voice_natural(req.user_id, req.audio_base64)
         elif req.audio_samples_base64 and len(req.audio_samples_base64) > 0:
@@ -126,13 +159,23 @@ async def enroll_voice_identity(req: VoiceEnrollRequest):
 
 
 @router.post("/verify")
-async def verify_voice_identity(req: VoiceVerifyRequest):
+async def verify_voice_identity(
+    req: VoiceVerifyRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Verifies probe voice sample against enrolled user template.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            req.user_id,
+            require_biometric_consent=True,
+        )
         res = await VoiceService.verify_voice(req.user_id, req.audio_base64, session_id=req.session_id)
         return res
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error in voice verification: {e}", exc_info=True)
         raise HTTPException(
@@ -142,12 +185,22 @@ async def verify_voice_identity(req: VoiceVerifyRequest):
 
 
 @router.get("/template/{user_id}")
-async def get_voice_template_status(user_id: str):
+async def get_voice_template_status(
+    user_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Queries voice template enrollment status and metadata for user.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            user_id,
+            require_biometric_consent=True,
+        )
         return await VoiceService.get_template_info(user_id)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error checking voice template status for {user_id}: {e}", exc_info=True)
         raise HTTPException(
@@ -157,12 +210,21 @@ async def get_voice_template_status(user_id: str):
 
 
 @router.delete("/template/{user_id}")
-async def delete_voice_template(user_id: str):
+async def delete_voice_template(
+    user_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """
     Deletes enrolled voice template for specified user.
     """
     try:
+        await AuthenticationLifecycleService.require_pre_auth_identity(
+            authorization,
+            user_id,
+        )
         return await VoiceService.remove_template(user_id)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error deleting voice template for {user_id}: {e}", exc_info=True)
         raise HTTPException(

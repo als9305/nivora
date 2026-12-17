@@ -5,20 +5,34 @@ Verifies Requirement 3 (Session Timer & Expiry) and Requirement 4 (Module 5 Syst
 
 import pytest
 import asyncio
+import uuid
 from fastapi.testclient import TestClient
 from app.main import app
+from app.database.repositories import UserRepository
 from app.services.integration_service import IntegrationService
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 
 client = TestClient(app)
 
 
 def test_auth_session_lifecycle():
+    email = f"session-{uuid.uuid4().hex}@example.test"
+    user_id = asyncio.run(UserRepository.create_user({
+        "name": "Session Test User",
+        "email": email,
+        "email_verified": True,
+        "consent_biometrics": True,
+    }))
+    pre_auth_token = asyncio.run(
+        AuthenticationLifecycleService.issue_pre_auth_token(user_id, email)
+    )
+    headers = {"Authorization": f"Bearer {pre_auth_token}"}
     # 1. Start auth session
     res = client.post("/api/v1/auth-session/start", json={
-        "user_id": "test_user_session",
+        "user_id": user_id,
         "ttl_seconds": 300,
         "integration_request_id": "req_test_123"
-    })
+    }, headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
@@ -28,7 +42,7 @@ def test_auth_session_lifecycle():
     assert data["expires_in"] <= 300
 
     # 2. Query status
-    status_res = client.get(f"/api/v1/auth-session/{session_id}/status")
+    status_res = client.get(f"/api/v1/auth-session/{session_id}/status", headers=headers)
     assert status_res.status_code == 200
     status_data = status_res.json()
     assert status_data["exists"] is True
@@ -37,9 +51,9 @@ def test_auth_session_lifecycle():
 
     # 3. Restart session
     restart_res = client.post(f"/api/v1/auth-session/{session_id}/restart", json={
-        "user_id": "test_user_session",
+        "user_id": user_id,
         "ttl_seconds": 300
-    })
+    }, headers=headers)
     assert restart_res.status_code == 200
     restart_data = restart_res.json()
     assert restart_data["success"] is True

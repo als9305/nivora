@@ -138,6 +138,6 @@ class FraudIntelligenceService:
         return await FraudAlertRepository.list_alerts(tenant_id=tenant_id, limit=limit)
 
     @classmethod
-    async def resolve_alert(cls, alert_id: str, resolver_notes: str) -> bool:
-        """Audits security officer review and marks fraud incident resolved."""
-        return await FraudAlertRepository.resolve_alert(alert_id, resolver_notes)
+    async def resolve_alert(cls, alert_id: str, tenant_id: str, resolver_notes: str) -> bool:
+        """Resolves a fraud alert only within its owning tenant."""
+        return await FraudAlertRepository.resolve_alert(alert_id, tenant_id, resolver_notes)

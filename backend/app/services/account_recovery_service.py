@@ -8,6 +8,7 @@ Prevents unauthorized template replacement and maintains strict audit ledgers.
 import time
 import secrets
 import hashlib
+import hmac
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
@@ -21,6 +22,10 @@ from app.database.repositories import (
     DeviceRepository
 )
 from app.utils.logging import logger
+from app.config import settings
+from app.database.repositories import AuthLifecycleRepository
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
+from app.services.email_delivery_service import EmailDeliveryService
 
 
 class AccountRecoveryService:
@@ -32,6 +37,12 @@ class AccountRecoveryService:
         Initiates a recovery workflow for a verified account owner.
         Dispatches a time-bounded emergency recovery challenge.
         """
+        if not EmailDeliveryService.is_configured():
+            raise HTTPException(
+                status_code=503,
+                detail={"success": False, "error_code": "EMAIL_DELIVERY_UNAVAILABLE", "message": "Email delivery is not configured."},
+            )
+        email = AuthenticationLifecycleService.normalize_email(email)
         user = await UserRepository.get_by_email(email)
         if not user:
             # Timing mitigation: perform mock work to prevent user enumeration
@@ -43,15 +54,15 @@ class AccountRecoveryService:
             }
 
         user_id = user["user_id"]
-        challenge_code = f"{secrets.randbelow(900000) + 100000}"  # 6-digit OTP
-        challenge_hash = hashlib.sha256(challenge_code.encode("utf-8")).hexdigest()
-        expires_at = int(time.time()) + 900  # 15 minutes TTL
+        challenge_code = f"{secrets.randbelow(900000) + 100000}"
+        recovery_id = f"rec_{secrets.token_hex(12)}"
+        expires_at = int(time.time()) + 900
 
         rec_doc = {
+            "recovery_id": recovery_id,
             "user_id": user_id,
             "email": email.lower(),
             "reason": reason,
-            "challenge_hash": challenge_hash,
             "attempts": 0,
             "max_attempts": 3,
             "status": "CHALLENGE_DISPATCHED",
@@ -61,21 +72,46 @@ class AccountRecoveryService:
         }
 
         rec_id = await AccountRecoveryRepository.create_recovery_request(rec_doc)
+        challenge_digest = AuthenticationLifecycleService.otp_digest(
+            challenge_code,
+            rec_id,
+            settings.JWT_SECRET,
+        )
+        await AuthLifecycleRepository.create_challenge(
+            token_hash=challenge_digest,
+            purpose="account_recovery_otp",
+            user_id=user_id,
+            expires_at=datetime.fromtimestamp(expires_at, timezone.utc),
+            metadata={"recovery_id": rec_id},
+        )
+
+        try:
+            await EmailDeliveryService.send_security_email(
+                email,
+                "NIVORA account recovery",
+                f"Your one-time account recovery code is {challenge_code}. It expires in 15 minutes.",
+            )
+        except RuntimeError as exc:
+            await AccountRecoveryRepository.update_recovery_request(rec_id, {"status": "DELIVERY_FAILED"})
+            logger.warning("Account recovery email could not be delivered.")
+            raise HTTPException(
+                status_code=503,
+                detail={"success": False, "error_code": "EMAIL_DELIVERY_FAILED", "message": "Email delivery is temporarily unavailable."},
+            ) from exc
 
         # Audit log dispatch
         await AuthLogRepository.create_log({
             "user_id": user_id,
             "event": "ACCOUNT_RECOVERY_INITIATED",
-            "details": f"Reason: {reason}, Recovery ID: {rec_id}"
+            "details": "Account recovery challenge dispatched."
         })
 
-        logger.info(f"Recovery initiated for {email} (ID: {rec_id}). OTP generated.")
+        logger.info("Account recovery challenge dispatched.")
         return {
             "success": True,
             "recovery_id": rec_id,
             "expires_in_seconds": 900,
-            "message": "Emergency verification code dispatched to registered contact.",
-            "dev_challenge_code": challenge_code  # Provided for automated testing / sandbox
+            "message": "If the account exists, a recovery challenge has been dispatched.",
         }
 
     @classmethod
@@ -91,24 +127,50 @@ class AccountRecoveryService:
         if rec.get("status") != "CHALLENGE_DISPATCHED":
             raise HTTPException(status_code=400, detail=f"Recovery request cannot be verified in state: {rec.get('status')}")
 
-        if int(time.time()) > rec.get("expires_at", 0):
+        if int(time.time()) >= rec.get("expires_at", 0):
             await AccountRecoveryRepository.update_recovery_request(recovery_id, {"status": "EXPIRED"})
             raise HTTPException(status_code=410, detail="Recovery challenge has expired.")
 
-        attempts = rec.get("attempts", 0) + 1
-        if attempts > rec.get("max_attempts", 3):
+        candidate_hash = AuthenticationLifecycleService.otp_digest(
+            challenge_code.strip(),
+            recovery_id,
+            settings.JWT_SECRET,
+        )
+        challenge = await AuthLifecycleRepository.consume_challenge(
+            candidate_hash,
+            "account_recovery_otp",
+        )
+        if not challenge:
+            attempts = rec.get("attempts", 0) + 1
+            if attempts >= rec.get("max_attempts", 3):
+                await AccountRecoveryRepository.update_recovery_request(
+                    recovery_id,
+                    {"attempts": attempts, "status": "LOCKED"},
+                )
+                raise HTTPException(status_code=429, detail="Too many invalid attempts. Recovery request locked.")
+            await AccountRecoveryRepository.update_recovery_request(recovery_id, {"attempts": attempts})
+            raise HTTPException(status_code=401, detail="Invalid recovery code.")
+
+        if challenge.get("metadata", {}).get("recovery_id") != recovery_id:
             await AccountRecoveryRepository.update_recovery_request(recovery_id, {"status": "LOCKED"})
-            raise HTTPException(status_code=429, detail="Too many invalid attempts. Recovery request locked.")
-
-        await AccountRecoveryRepository.update_recovery_request(recovery_id, {"attempts": attempts})
-
-        candidate_hash = hashlib.sha256(challenge_code.strip().encode("utf-8")).hexdigest()
-        if candidate_hash != rec.get("challenge_hash"):
             raise HTTPException(status_code=401, detail="Invalid recovery code.")
 
         # Challenge passed -> generate high-entropy re-enrollment ticket
-        ticket = f"nvr_reenroll_{secrets.token_urlsafe(32)}"
+        ticket = secrets.token_urlsafe(32)
         ticket_hash = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+
+        try:
+            await EmailDeliveryService.send_security_email(
+                rec["email"],
+                "NIVORA biometric recovery authorization",
+                f"Your one-time biometric re-enrollment ticket is {ticket}. It expires in 10 minutes.",
+            )
+        except RuntimeError as exc:
+            logger.warning("Biometric recovery authorization email could not be delivered.")
+            raise HTTPException(
+                status_code=503,
+                detail={"success": False, "error_code": "EMAIL_DELIVERY_FAILED", "message": "Email delivery is temporarily unavailable."},
+            ) from exc
 
         await AccountRecoveryRepository.update_recovery_request(recovery_id, {
             "status": "AUTHORIZED_FOR_REENROLLMENT",
@@ -120,9 +182,8 @@ class AccountRecoveryService:
         return {
             "success": True,
             "status": "AUTHORIZED_FOR_REENROLLMENT",
-            "re_enrollment_ticket": ticket,
             "expires_in_seconds": 600,
-            "message": "Challenge verified. Present this ticket to re-enroll biometrics."
+            "message": "Challenge verified. A one-time re-enrollment ticket has been sent to the registered address."
         }
 
     @classmethod
@@ -144,11 +205,11 @@ class AccountRecoveryService:
         if rec.get("status") != "AUTHORIZED_FOR_REENROLLMENT":
             raise HTTPException(status_code=400, detail="Recovery request is not authorized for template re-enrollment.")
 
-        if int(time.time()) > rec.get("ticket_expires_at", 0):
+        if int(time.time()) >= rec.get("ticket_expires_at", 0):
             raise HTTPException(status_code=410, detail="Re-enrollment ticket has expired.")
 
         ticket_hash = hashlib.sha256(re_enrollment_ticket.strip().encode("utf-8")).hexdigest()
-        if ticket_hash != rec.get("re_enrollment_ticket_hash"):
+        if not hmac.compare_digest(ticket_hash, rec.get("re_enrollment_ticket_hash", "")):
             raise HTTPException(status_code=403, detail="Invalid re-enrollment ticket.")
 
         user_id = rec["user_id"]
