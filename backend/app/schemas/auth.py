@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field
+import re
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any
 
 class UserRegisterRequest(BaseModel):
@@ -14,6 +15,21 @@ class UserRegisterRequest(BaseModel):
     image_base64: Optional[str] = None
     face_image: Optional[str] = None
     device_info: Optional[Dict[str, Any]] = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_registration_email(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_registration_password(cls, value: str) -> str:
+        if len(value) < 12 or len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be at least 12 characters and no more than 72 UTF-8 bytes.")
+        return value
 
 class FaceEnrollRequest(BaseModel):
     user_id: Optional[str] = None
@@ -33,6 +49,21 @@ class UserRegisterResponse(BaseModel):
 class UserLoginRequest(BaseModel):
     email: str = Field(..., min_length=1)
     password: str = Field(..., min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_login_email(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def limit_login_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password exceeds the supported length.")
+        return value
 
 class UserLoginResponse(BaseModel):
     success: bool
@@ -56,9 +87,9 @@ class GoogleSessionResponse(BaseModel):
     client_id: str
 
 class GoogleVerifyTokenRequest(BaseModel):
-    id_token: str
-    state: Optional[str] = None
-    nonce: Optional[str] = None
+    id_token: str = Field(..., min_length=1)
+    state: str = Field(..., min_length=1)
+    nonce: str = Field(..., min_length=1)
 
 class GoogleVerifyTokenResponse(BaseModel):
     success: bool
@@ -73,6 +104,31 @@ class GoogleVerifyTokenResponse(BaseModel):
     face_enrolled: bool = False
     voice_enrolled: bool = False
     message: str
+
+class EmailAddressRequest(BaseModel):
+    email: str = Field(..., min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+class OneTimeTokenRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=12)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password exceeds the supported length.")
+        return value
 
 class DemoRequest(BaseModel):
     name: str = Field(..., min_length=1)

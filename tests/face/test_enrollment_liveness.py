@@ -30,7 +30,8 @@ if root_dir not in sys.path:
 
 from app.services.face_service import FaceService
 from app.services.liveness_service import LivenessService
-from app.database.repositories import FaceTemplateRepository
+from app.database.repositories import FaceTemplateRepository, UserRepository
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 from app.main import app
 
 
@@ -187,23 +188,49 @@ class TestFaceRegistrationQualityAndPersistence:
         asyncio.run(run_test())
 
     def test_api_face_enrollment_succeeds_without_active_challenge(self):
-        """API endpoint /api/v1/face/enroll succeeds using quality & single-face checks alone."""
+        """A valid pre-authenticated owner can enroll without an active liveness challenge."""
+        email = f"api-enroll-{os.urandom(8).hex()}@example.test"
+        user_id = asyncio.run(UserRepository.create_user({
+            "name": "API Enrollment User",
+            "email": email,
+            "email_verified": True,
+            "consent_biometrics": True,
+        }))
+        token = asyncio.run(AuthenticationLifecycleService.issue_pre_auth_token(user_id, email))
+
         with TestClient(app) as client:
-            user_id = "api_test_enroll_quality_only"
             img = create_synthetic_face_image()
             b64 = cv2_to_base64(img)
 
             resp = client.post("/api/v1/face/enroll", json={
                 "user_id": user_id,
                 "images_base64": [b64, b64, b64]
-            })
+            }, headers={"Authorization": f"Bearer {token}"})
             assert resp.status_code == 200
             data = resp.json()
             assert data["success"] is True
             assert data["persisted"] is True
             assert data["template_id"]
 
-            client.delete(f"/api/v1/face/template/{user_id}")
+            asyncio.run(FaceTemplateRepository.delete_template(user_id))
+
+    def test_api_face_enrollment_rejects_unauthenticated_requests(self):
+        """Enrollment must reject missing authentication before processing biometrics."""
+        with TestClient(app) as client:
+            img = create_synthetic_face_image()
+            b64 = cv2_to_base64(img)
+
+            with patch(
+                "api.routes.face.FaceService.enroll_face",
+                side_effect=AssertionError("Unauthenticated enrollment must not run."),
+            ):
+                resp = client.post("/api/v1/face/enroll", json={
+                    "user_id": "unauthenticated_enrollment_attempt",
+                    "images_base64": [b64, b64, b64],
+                })
+
+            assert resp.status_code == 401
+            assert resp.json()["detail"]["error_code"] == "INVALID_PRE_AUTH_TOKEN"
 
     def test_enrollment_rejects_genuinely_blurred_frames_and_accepts_clear_repeated(self):
         """Genuinely blurry frames must be rejected; clear frames and repeated enrollments must succeed."""

@@ -10,6 +10,7 @@ from app.utils.logging import logger
 from video.face_detector import global_face_detector, FaceDetector
 from video.quality_checker import VideoQualityChecker
 from models.face_liveness import (
+    LIVE_CLASS_INDEX,
     PassiveAntiSpoofNet,
     MultiDomainFeatureExtractor,
     TemporalLivenessAggregator,
@@ -22,36 +23,114 @@ class LivenessService:
     Provides Passive RGB Anti-Spoofing, Multi-Domain Feature Extraction, and Temporal Micro-Motion Verification.
     """
     _model: Optional[PassiveAntiSpoofNet] = None
+    _model_load_attempted = False
     _quality_checker = VideoQualityChecker(min_blur_var=50.0, min_brightness=30.0, max_brightness=230.0, min_face_size=60)
     _aggregator = TemporalLivenessAggregator(min_motion_delta=0.20, decision_threshold=0.5000)
 
     @classmethod
-    def get_model(cls) -> PassiveAntiSpoofNet:
-        if cls._model is None:
-            cls._model = load_passive_liveness_model(device="cpu")
-            # Resolve checkpoint path relative to project root (two levels up from this file),
-            # then fall back to CWD-relative path so the model loads correctly regardless of
-            # where uvicorn is launched from (e.g. backend/ vs project root).
-            _this_dir = os.path.dirname(os.path.abspath(__file__))
-            _project_root = os.path.abspath(os.path.join(_this_dir, "..", "..", ".."))
-            _candidate_paths = [
-                os.path.join(_project_root, "checkpoints", "liveness_best.pth"),
-                os.path.join(_project_root, "backend", "checkpoints", "liveness_best.pth"),
-                os.path.join(_project_root, "models", "liveness_best.pth"),
-                "checkpoints/liveness_best.pth",
-            ]
-            checkpoint_path = next((p for p in _candidate_paths if os.path.exists(p)), None)
-            if checkpoint_path is not None:
-                try:
-                    ckpt = torch.load(checkpoint_path, map_location="cpu")
-                    if isinstance(ckpt, dict) and "state_dict" in ckpt:
-                        cls._model.load_state_dict(ckpt["state_dict"])
-                    elif isinstance(ckpt, dict):
-                        cls._model.load_state_dict(ckpt)
-                    logger.info(f"Successfully loaded face liveness checkpoint from {checkpoint_path}")
-                except Exception as e:
-                    logger.warning(f"Could not load liveness checkpoint: {e}. Using initialized model.")
-        return cls._model
+    def _checkpoint_candidates(cls) -> List[str]:
+        _this_dir = os.path.dirname(os.path.abspath(__file__))
+        _project_root = os.path.abspath(os.path.join(_this_dir, "..", "..", ".."))
+        candidates = [
+            os.path.join(_project_root, "checkpoints", "liveness_best.pth"),
+            os.path.join(_project_root, "backend", "checkpoints", "liveness_best.pth"),
+            os.path.join(_project_root, "models", "liveness_best.pth"),
+            "checkpoints/liveness_best.pth",
+        ]
+        return list(dict.fromkeys(os.path.abspath(path) for path in candidates))
+
+    @classmethod
+    def get_model(cls) -> Optional[PassiveAntiSpoofNet]:
+        if cls._model_load_attempted:
+            return cls._model
+
+        cls._model_load_attempted = True
+        cls._model = None
+        checkpoint_paths = [
+            path for path in cls._checkpoint_candidates() if os.path.isfile(path)
+        ]
+        if not checkpoint_paths:
+            logger.error("Face liveness model unavailable: no trained checkpoint was found.")
+            return None
+
+        for checkpoint_path in checkpoint_paths:
+            try:
+                checkpoint = torch.load(checkpoint_path, map_location="cpu")
+                if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+                    state_dict = checkpoint["state_dict"]
+                elif isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+                    state_dict = checkpoint["model_state_dict"]
+                else:
+                    state_dict = checkpoint
+                if not isinstance(state_dict, dict):
+                    raise TypeError("Checkpoint does not contain a model state dictionary.")
+
+                model = load_passive_liveness_model(device="cpu")
+                model.load_state_dict(state_dict, strict=True)
+                cls._model = model
+                logger.info(
+                    "Successfully loaded compatible face liveness checkpoint from %s",
+                    checkpoint_path,
+                )
+                return cls._model
+            except Exception as e:
+                logger.warning(
+                    "Face liveness checkpoint %s is invalid or incompatible: %s",
+                    checkpoint_path,
+                    e,
+                )
+
+        logger.error(
+            "Face liveness model unavailable: no compatible trained checkpoint could be loaded."
+        )
+        return None
+
+    @classmethod
+    def _model_unavailable_result(
+        cls,
+        frames_analyzed: int,
+        challenge: Optional[str],
+    ) -> Dict[str, Any]:
+        message = (
+            "Face liveness verification is unavailable because a compatible trained "
+            "model checkpoint could not be loaded."
+        )
+        return {
+            "success": False,
+            "liveness": "INSUFFICIENT_EVIDENCE",
+            "score": 0.0,
+            "threshold": cls._aggregator.decision_threshold,
+            "frames_analyzed": frames_analyzed,
+            "attack_type": None,
+            "confidence": 0.0,
+            "error_code": "LIVENESS_MODEL_UNAVAILABLE",
+            "passive_liveness": {
+                "score": 0.0,
+                "threshold": cls._aggregator.decision_threshold,
+                "verdict": "INSUFFICIENT_EVIDENCE",
+                "attack_type": None,
+            },
+            "temporal_motion": {
+                "motion_delta": 0.0,
+                "threshold": cls._aggregator.min_motion_delta,
+                "passed": False,
+            },
+            "challenge": {
+                "type": challenge,
+                "detected": False,
+                "evidence_available": False,
+                "landmarks_detected": f"0/{frames_analyzed}",
+                "horizontal_px": 0.0,
+                "vertical_px": 0.0,
+                "direction": "NONE",
+                "details": {"reason": "LIVENESS_MODEL_UNAVAILABLE"},
+            } if challenge else None,
+            "details": {
+                "reason": "LIVENESS_MODEL_UNAVAILABLE",
+                "quality_status": "UNAVAILABLE",
+            },
+            "message": message,
+        }
 
     @classmethod
     def validate_active_challenge(
@@ -496,6 +575,10 @@ class LivenessService:
                 "message": "Failed to decode frame image sequence."
             }
 
+        model = cls.get_model()
+        if model is None:
+            return cls._model_unavailable_result(len(cv2_frames), ch_name)
+
         def log_diag(msg: str):
             logger.info(msg)
             print(msg, flush=True)
@@ -625,7 +708,6 @@ class LivenessService:
         # Neural Passive Anti-Spoof Inference per face crop (Separate Pipeline - MUST NOT BE SKIPPED)
         log_diag(f"[NIVORA MODULE3] Passive model input frames: {valid_count}")
         try:
-            model = cls.get_model()
             frame_scores = []
             frame_yaws = []
             for lm in valid_landmarks:
@@ -654,7 +736,7 @@ class LivenessService:
                     aux_batch = torch.from_numpy(np.stack(aux_vectors, axis=0)).float()
                     logits = model(batch, aux_batch)
                     probs = F.softmax(logits, dim=1)
-                    frame_scores = probs[:, 1].tolist()
+                    frame_scores = probs[:, LIVE_CLASS_INDEX].tolist()
 
             log_diag("[NIVORA MODULE3 BACKEND] Passive model evaluated")
             log_diag("[NIVORA MODULE3] Passive model successfully executed: TRUE")
@@ -836,5 +918,10 @@ class LivenessService:
             "liveness_score": res.get("score", 0.0),
             "status": status,
             "details": res.get("details", {}),
-            "message": f"Active liveness challenge '{challenge}' evaluated as {status}."
+            "error_code": res.get("error_code"),
+            "message": (
+                res.get("message")
+                if res.get("success") is False
+                else f"Active liveness challenge '{challenge}' evaluated as {status}."
+            )
         }

@@ -12,7 +12,7 @@ Exposes endpoints for:
 """
 
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, HTTPException, Depends, Header, Query, Response, status
+from fastapi import APIRouter, HTTPException, Depends, Header, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.services.transaction_binding_service import TransactionBindingService
@@ -24,6 +24,7 @@ from app.services.document_verification_service import DocumentVerificationServi
 from app.services.enterprise_analytics_service import EnterpriseAnalyticsService
 from app.services.industry_templates_service import IndustryTemplatesService
 from app.database.repositories import VerificationResultRepository
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 from app.utils.logging import logger
 
 router = APIRouter(prefix="/api/v1", tags=["Nivora Real-World Enterprise Security Platform"])
@@ -137,9 +138,14 @@ async def verify_transaction_approval(
 @router.post("/devices/register", response_model=Dict[str, Any])
 async def register_trusted_device(
     req: DeviceRegisterRequest,
-    client_ip: Optional[str] = Header("127.0.0.1", alias="X-Forwarded-For")
+    client_ip: Optional[str] = Header("127.0.0.1", alias="X-Forwarded-For"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Registers a trusted device for an account without claiming unverified hardware TPM attestation."""
+    await AuthenticationLifecycleService.require_access_identity(
+        authorization,
+        req.user_id,
+    )
     return await DeviceTrustService.register_device(
         user_id=req.user_id,
         device_name=req.device_name,
@@ -151,9 +157,14 @@ async def register_trusted_device(
 @router.post("/devices/evaluate-trust", response_model=Dict[str, Any])
 async def evaluate_device_trust(
     req: DeviceEvaluateRequest,
-    client_ip: Optional[str] = Header("127.0.0.1", alias="X-Forwarded-For")
+    client_ip: Optional[str] = Header("127.0.0.1", alias="X-Forwarded-For"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Evaluates device fingerprint, recognition status, and bot automation indicators."""
+    await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+        req.user_id,
+    )
     res = await DeviceTrustService.evaluate_device_trust(
         user_id=req.user_id,
         client_ip=client_ip,
@@ -163,16 +174,32 @@ async def evaluate_device_trust(
 
 
 @router.get("/devices", response_model=Dict[str, Any])
-async def list_user_devices(user_id: str = Query(...)):
+async def list_user_devices(
+    user_id: str = Query(...),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Lists registered devices and their trust statuses."""
+    await AuthenticationLifecycleService.require_access_identity(
+        authorization,
+        user_id,
+    )
     from app.database.repositories import DeviceRepository
     devices = await DeviceRepository.list_user_devices(user_id)
     return {"success": True, "devices": devices}
 
 
 @router.post("/devices/{device_id}/revoke", response_model=Dict[str, Any])
-async def revoke_device(device_id: str, user_id: str = Query(...), reason: str = Query("USER_REVOKED")):
+async def revoke_device(
+    device_id: str,
+    user_id: str = Query(...),
+    reason: str = Query("USER_REVOKED"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Revokes a device credential, blocking all future authentication from it."""
+    await AuthenticationLifecycleService.require_access_identity(
+        authorization,
+        user_id,
+    )
     revoked = await DeviceTrustService.revoke_device(device_id, user_id, reason)
     return {"success": revoked, "device_id": device_id, "status": "REVOKED"}
 
@@ -182,14 +209,29 @@ async def revoke_device(device_id: str, user_id: str = Query(...), reason: str =
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/recovery/initiate", response_model=Dict[str, Any])
-async def initiate_account_recovery(req: AccountRecoveryInitiateRequest):
+async def initiate_account_recovery(req: AccountRecoveryInitiateRequest, request: Request):
     """Dispatches emergency recovery challenge for lost-device / compromised accounts."""
+    email = AuthenticationLifecycleService.normalize_email(req.email)
+    client_ip = request.client.host if request.client else "unknown"
+    await AuthenticationLifecycleService.enforce_rate_limit(
+        f"recovery:ip:{client_ip}", limit=20, window_seconds=60
+    )
+    await AuthenticationLifecycleService.enforce_rate_limit(
+        f"recovery:email:{email}", limit=3, window_seconds=900
+    )
     return await AccountRecoveryService.initiate_recovery(email=req.email, reason=req.reason)
 
 
 @router.post("/recovery/{recovery_id}/verify-challenge", response_model=Dict[str, Any])
-async def verify_recovery_challenge(recovery_id: str, req: AccountRecoveryChallengeRequest):
+async def verify_recovery_challenge(recovery_id: str, req: AccountRecoveryChallengeRequest, request: Request):
     """Validates emergency code and issues time-bounded re-enrollment ticket."""
+    client_ip = request.client.host if request.client else "unknown"
+    await AuthenticationLifecycleService.enforce_rate_limit(
+        f"recovery_verify:ip:{client_ip}", limit=10, window_seconds=900
+    )
+    await AuthenticationLifecycleService.enforce_rate_limit(
+        f"recovery_verify:id:{recovery_id}", limit=5, window_seconds=900
+    )
     return await AccountRecoveryService.verify_challenge(recovery_id=recovery_id, challenge_code=req.challenge_code)
 
 
@@ -211,17 +253,61 @@ async def execute_biometric_reenrollment(recovery_id: str, req: AccountRecoveryR
 @router.get("/fraud/alerts", response_model=Dict[str, Any])
 async def list_fraud_alerts(
     tenant_id: Optional[str] = Query(None),
-    limit: int = Query(50, ge=1, le=200)
+    limit: int = Query(50, ge=1, le=200),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
-    """Retrieves real-time fraud alerts with strict multi-tenant isolation."""
-    alerts = await FraudIntelligenceService.get_tenant_alerts(tenant_id=tenant_id, limit=limit)
+    """Retrieves alerts for the tenant bound to the active access token."""
+    claims = await AuthenticationLifecycleService.require_access_identity(authorization)
+    authorized_tenant_id = claims.get("tenant_id")
+    if not isinstance(authorized_tenant_id, str) or not authorized_tenant_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "success": False,
+                "error_code": "FRAUD_TENANT_SCOPE_UNAVAILABLE",
+                "message": "Fraud-alert access is unavailable because no trusted tenant is bound to this session.",
+            },
+        )
+    if tenant_id is not None and tenant_id != authorized_tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Requested tenant does not match the authenticated tenant."},
+        )
+    alerts = await FraudIntelligenceService.get_tenant_alerts(
+        tenant_id=authorized_tenant_id,
+        limit=limit,
+    )
     return {"success": True, "alerts": alerts, "total": len(alerts)}
 
 
 @router.post("/fraud/alerts/{alert_id}/resolve", response_model=Dict[str, Any])
-async def resolve_fraud_alert(alert_id: str, req: ResolveAlertRequest):
-    """Documents security officer review and marks fraud incident resolved."""
-    success = await FraudIntelligenceService.resolve_alert(alert_id=alert_id, resolver_notes=req.resolver_notes)
+async def resolve_fraud_alert(
+    alert_id: str,
+    req: ResolveAlertRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
+    """Resolves an alert only within the tenant bound to the active access token."""
+    claims = await AuthenticationLifecycleService.require_access_identity(authorization)
+    tenant_id = claims.get("tenant_id")
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "success": False,
+                "error_code": "FRAUD_TENANT_SCOPE_UNAVAILABLE",
+                "message": "Fraud-alert access is unavailable because no trusted tenant is bound to this session.",
+            },
+        )
+    success = await FraudIntelligenceService.resolve_alert(
+        alert_id=alert_id,
+        tenant_id=tenant_id,
+        resolver_notes=req.resolver_notes,
+    )
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"success": False, "error_code": "ALERT_NOT_FOUND", "message": "Fraud alert not found for this tenant."},
+        )
     return {"success": success, "alert_id": alert_id, "status": "RESOLVED"}
 
 
@@ -230,10 +316,17 @@ async def resolve_fraud_alert(alert_id: str, req: ResolveAlertRequest):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/privacy/consent", response_model=Dict[str, Any])
-async def record_biometric_consent(req: BiometricConsentRequest):
+async def record_biometric_consent(
+    req: BiometricConsentRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Records explicit informed biometric consent under BIPA/GDPR regulations."""
+    user = await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+        req.user_id,
+    )
     return await PrivacyService.record_biometric_consent(
-        user_id=req.user_id,
+        user_id=user["user_id"],
         tenant_id=req.tenant_id or "default_enterprise",
         purpose=req.purpose,
         retention_days=req.retention_days or 365,
@@ -242,31 +335,54 @@ async def record_biometric_consent(req: BiometricConsentRequest):
 
 
 @router.get("/privacy/consent", response_model=Dict[str, Any])
-async def get_biometric_consent_status(user_id: str = Query(...)):
+async def get_biometric_consent_status(
+    user_id: str = Query(...),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Queries user consent status and retention period."""
+    user = await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+        user_id,
+    )
     from app.database.repositories import ConsentRepository
-    consent = await ConsentRepository.get_consent(user_id)
+    consent = await ConsentRepository.get_consent(user["user_id"])
     return {"success": True, "has_active_consent": consent is not None, "consent": consent}
 
 
 @router.delete("/privacy/biometrics", response_model=Dict[str, Any])
 async def purge_biometric_data(
     user_id: str = Query(...),
-    requester_id: Optional[str] = Query("self")
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Right-to-be-Forgotten: Permanently purges AEAD templates and produces cryptographic receipt."""
-    return await PrivacyService.purge_user_biometrics(user_id=user_id, requester_id=requester_id)
+    user = await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+        user_id,
+    )
+    return await PrivacyService.purge_user_biometrics(
+        user_id=user["user_id"],
+        requester_id=user["user_id"],
+    )
 
 
 @router.get("/privacy/claims/{session_id}", response_model=Dict[str, Any])
 async def get_minimal_claims(
     session_id: str,
-    tenant_id: Optional[str] = Query("default_tenant")
+    tenant_id: Optional[str] = Query("default_tenant"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ):
     """Returns minimum necessary claims with zero exposure of raw embeddings."""
+    claims_identity = await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+    )
     res = await VerificationResultRepository.get_by_verification_id(session_id)
     if not res:
         raise HTTPException(status_code=404, detail="Verification session result not found.")
+    if res.get("user_id") != claims_identity["user_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"success": False, "error_code": "IDENTITY_MISMATCH", "message": "Verification result does not belong to the authenticated user."},
+        )
     claims = PrivacyService.project_minimal_claims(verification_result=res, tenant_id=tenant_id)
     return {"success": True, "claims": claims}
 
@@ -328,9 +444,22 @@ async def get_model_performance_benchmarks():
 
 
 @router.get("/analytics/audit-export")
-async def export_audit_ledger_csv(limit: int = Query(500, ge=1, le=5000)):
+async def export_audit_ledger_csv(
+    limit: int = Query(500, ge=1, le=5000),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Exports chronological tamper-evident audit ledger in CSV format."""
-    csv_content = await EnterpriseAnalyticsService.export_audit_ledger_csv(limit=limit)
+    claims = await AuthenticationLifecycleService.require_access_identity(authorization)
+    user_id = claims.get("sub")
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"success": False, "error_code": "INVALID_ACCESS_TOKEN", "message": "Valid authentication is required."},
+        )
+    csv_content = await EnterpriseAnalyticsService.export_audit_ledger_csv(
+        limit=limit,
+        user_id=user_id,
+    )
     return Response(
         content=csv_content,
         media_type="text/csv",

@@ -7,14 +7,15 @@ name = "deepguard"
 version = "1.0.0"
 description = "DeepQShield Deepfake-Resilient Multi-Modal Security Subsystem for DeepGuard / Nivora"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.100.0",
     "uvicorn[standard]>=0.22.0",
     "pydantic>=2.0.0",
     "torch>=2.0.0",
     "torchvision>=0.15.0",
-    "opencv-python-headless>=4.8.0",
+    "facenet-pytorch>=2.6.0",
+    "opencv-python-headless>=4.8.0,<5",
     "numpy>=1.24.0",
     "pillow>=9.5.0",
     "scipy>=1.10.0",

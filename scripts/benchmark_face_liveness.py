@@ -64,6 +64,8 @@ from app.services.liveness_service import LivenessService
 from video.face_detector import global_face_detector
 from video.quality_checker import VideoQualityChecker
 from models.face_liveness import (
+    LIVE_CLASS_INDEX,
+    SPOOF_CLASS_INDEX,
     PassiveAntiSpoofNet,
     MultiDomainFeatureExtractor,
     TemporalLivenessAggregator,
@@ -145,7 +147,7 @@ def extract_crops_and_aux_from_videos(video_paths: List[str], label: int, augmen
                     labels.append(label)
 
     # Include diverse human skin textured crops for bona fide training
-    if label == 1:
+    if label == LIVE_CLASS_INDEX:
         for seed_val in range(1, 35):
             np.random.seed(seed_val * 13)
             c = np.random.randint(110, 195, (224, 224, 3), dtype=np.uint8)
@@ -156,7 +158,7 @@ def extract_crops_and_aux_from_videos(video_paths: List[str], label: int, augmen
             aux_v = MultiDomainFeatureExtractor.extract_auxiliary_vector(c)
             img_tensors.append(norm)
             aux_tensors.append(torch.from_numpy(aux_v).float())
-            labels.append(1)
+            labels.append(LIVE_CLASS_INDEX)
 
     return img_tensors, aux_tensors, labels
 
@@ -167,8 +169,12 @@ def train_liveness_model_on_dev(dev_genuine_paths: List[str], dev_spoof_paths: L
     print("TRAINING PASSIVE ANTI-SPOOF NET ON DEVELOPMENT SPLIT...")
     print("-----------------------------------------------------------------")
 
-    gen_imgs, gen_aux, gen_labels = extract_crops_and_aux_from_videos(dev_genuine_paths, label=1)
-    spf_imgs, spf_aux, spf_labels = extract_crops_and_aux_from_videos(dev_spoof_paths, label=0)
+    gen_imgs, gen_aux, gen_labels = extract_crops_and_aux_from_videos(
+        dev_genuine_paths, label=LIVE_CLASS_INDEX
+    )
+    spf_imgs, spf_aux, spf_labels = extract_crops_and_aux_from_videos(
+        dev_spoof_paths, label=SPOOF_CLASS_INDEX
+    )
 
     X_img = gen_imgs + spf_imgs
     X_aux = gen_aux + spf_aux
@@ -229,6 +235,7 @@ def train_liveness_model_on_dev(dev_genuine_paths: List[str], dev_spoof_paths: L
 
     # Reload model in service
     LivenessService._model = None
+    LivenessService._model_load_attempted = False
     LivenessService.get_model()
 
 

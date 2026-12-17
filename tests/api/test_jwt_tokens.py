@@ -369,4 +369,10 @@ def test_development_secret_is_allowed_but_production_requires_strong_secret():
         with pytest.raises(RuntimeError, match="Production requires"):
             validate_production_security_settings("production", weak_secret)
 
-    validate_production_security_settings("production", secrets.token_hex(32))
+    validate_production_security_settings(
+        "production",
+        secrets.token_hex(32),
+        secrets.token_hex(32),
+    )
+    with pytest.raises(RuntimeError, match="BIOMETRIC_ENCRYPTION_KEY"):
+        validate_production_security_settings("production", secrets.token_hex(32))

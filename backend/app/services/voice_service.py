@@ -10,8 +10,10 @@ import os
 import sys
 import uuid
 import secrets
-import random
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Tuple
+from pymongo import ReturnDocument
+from app.database import mongodb
 from app.database.repositories import VoiceTemplateRepository, UserRepository
 from app.utils.logging import logger
 
@@ -47,13 +49,30 @@ class VoiceSessionManager:
     Manages short-lived, one-time-use cryptographic authentication sessions & challenge phrases.
     """
     @staticmethod
+    def _collection():
+        return mongodb.get_sync_collection("voice_auth_sessions")
+
+    @classmethod
+    def _load_session(cls, session_id: str) -> Optional[Dict[str, Any]]:
+        collection = cls._collection()
+        if collection is not None:
+            session = collection.find_one({"_id": session_id})
+            if session:
+                session.pop("_id", None)
+            return session
+        return _active_voice_sessions.get(session_id)
+
+    @staticmethod
     def create_session(user_id: Optional[str] = None, purpose: str = "VERIFY", ttl_seconds: int = 300, integration_request_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Creates a new random authentication session with a server-generated 3-word challenge phrase.
         Server enforces strict expiry timestamp (default 300 seconds / 5 minutes).
         """
-        session_id = f"vsess_{uuid.uuid4().hex[:16]}"
-        chosen_words = random.sample(PHONETIC_WORDS, 3)
+        if not isinstance(ttl_seconds, int) or ttl_seconds < 1:
+            raise ValueError("Authentication session lifetime must be a positive integer.")
+        ttl_seconds = min(ttl_seconds, 300)
+        session_id = f"vsess_{uuid.uuid4().hex}"
+        chosen_words = secrets.SystemRandom().sample(PHONETIC_WORDS, 3)
         challenge_phrase = f"{chosen_words[0].capitalize()} {chosen_words[1]} {chosen_words[2]}"
 
         now = time.time()
@@ -70,8 +89,21 @@ class VoiceSessionManager:
             "is_expired": False,
             "integration_request_id": integration_request_id
         }
-        _active_voice_sessions[session_id] = session_doc
-        logger.info(f"Created authentication session {session_id} (TTL: {ttl_seconds}s, expires_at: {session_doc['expires_at']}) with challenge '{challenge_phrase}'")
+        collection = VoiceSessionManager._collection()
+        if collection is not None:
+            record = dict(session_doc)
+            record["_id"] = session_id
+            record["expires_on"] = datetime.fromtimestamp(session_doc["expires_at"], timezone.utc)
+            try:
+                collection.insert_one(record)
+            except Exception:
+                if not mongodb.is_mongodb_connected:
+                    _active_voice_sessions[session_id] = session_doc
+                else:
+                    raise
+        else:
+            _active_voice_sessions[session_id] = session_doc
+        logger.info("Created a short-lived authentication session.")
         return session_doc
 
     @staticmethod
@@ -80,17 +112,21 @@ class VoiceSessionManager:
         Retrieves real-time session status and remaining lifetime in seconds.
         Synchronizes frontend countdown with server authoritative clock.
         """
-        if not session_id or session_id not in _active_voice_sessions:
+        session = VoiceSessionManager._load_session(session_id) if session_id else None
+        if not session:
             return {"exists": False, "status": "NOT_FOUND", "remaining_seconds": 0.0, "is_expired": True}
 
-        session = _active_voice_sessions[session_id]
         now = time.time()
         expires_at = session.get("expires_at", 0)
         remaining = max(0.0, expires_at - now)
         is_expired = now > expires_at or session.get("is_expired", False)
 
         if is_expired:
-            session["is_expired"] = True
+            collection = VoiceSessionManager._collection()
+            if collection is not None:
+                collection.update_one({"_id": session_id}, {"$set": {"is_expired": True}})
+            else:
+                session["is_expired"] = True
 
         status = "EXPIRED" if is_expired else ("CONSUMED" if session.get("fusion_consumed") else "ACTIVE")
         return {
@@ -112,11 +148,27 @@ class VoiceSessionManager:
     @staticmethod
     def expire_session(session_id: str) -> bool:
         """Explicitly expires and invalidates an authentication session."""
-        if not session_id or session_id not in _active_voice_sessions:
+        if not session_id:
             return False
-        session = _active_voice_sessions[session_id]
+        collection = VoiceSessionManager._collection()
+        now = time.time()
+        if collection is not None:
+            result = collection.update_one(
+                {"_id": session_id, "is_expired": {"$ne": True}},
+                {
+                    "$set": {
+                        "is_expired": True,
+                        "expires_at": now - 1.0,
+                        "expires_on": datetime.now(timezone.utc),
+                    }
+                },
+            )
+            return result.modified_count == 1
+        session = _active_voice_sessions.get(session_id)
+        if not session:
+            return False
         session["is_expired"] = True
-        session["expires_at"] = time.time() - 1.0
+        session["expires_at"] = now - 1.0
         return True
 
     @staticmethod
@@ -125,9 +177,34 @@ class VoiceSessionManager:
         Validates session existence, expiration, and consumed status. Marks session consumed if valid.
         Returns: (session_doc, error_code)
         """
-        if not session_id or session_id not in _active_voice_sessions:
+        if not session_id:
             return None, "SESSION_NOT_FOUND"
 
+        collection = VoiceSessionManager._collection()
+        if collection is not None:
+            now = time.time()
+            session = collection.find_one_and_update(
+                {
+                    "_id": session_id,
+                    "is_expired": {"$ne": True},
+                    "expires_at": {"$gt": now},
+                    "consumed": False,
+                },
+                {"$set": {"consumed": True}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if session:
+                session.pop("_id", None)
+                return session, None
+            current = collection.find_one({"_id": session_id})
+            if not current:
+                return None, "SESSION_NOT_FOUND"
+            if current.get("is_expired") or current.get("expires_at", 0) <= now:
+                return None, "SESSION_EXPIRED"
+            return None, "SESSION_ALREADY_USED"
+
+        if session_id not in _active_voice_sessions:
+            return None, "SESSION_NOT_FOUND"
         session = _active_voice_sessions[session_id]
         if session.get("is_expired") or time.time() > session.get("expires_at", 0):
             session["is_expired"] = True
@@ -140,52 +217,61 @@ class VoiceSessionManager:
         session["consumed"] = True
         return session, None
 
+    @classmethod
+    def _store_bound_evidence(
+        cls,
+        session_id: str,
+        user_id: str,
+        field: str,
+        result: Dict[str, Any],
+        require_consumed: bool = False,
+    ) -> None:
+        now = time.time()
+        collection = cls._collection()
+        if collection is not None:
+            query: Dict[str, Any] = {
+                "_id": session_id,
+                "is_expired": {"$ne": True},
+                "expires_at": {"$gt": now},
+                "$or": [{"user_id": user_id}, {"user_id": None}],
+            }
+            if require_consumed:
+                query["consumed"] = True
+            collection.update_one(
+                query,
+                {"$set": {"user_id": user_id, field: result}},
+            )
+            return
+
+        session = _active_voice_sessions.get(session_id)
+        if not session or now > session.get("expires_at", 0) or session.get("is_expired"):
+            return
+        if require_consumed and not session.get("consumed"):
+            return
+        if session.get("user_id") and session["user_id"] != user_id:
+            return
+        session["user_id"] = user_id
+        session[field] = result
+
     @staticmethod
     def store_face_evidence(session_id: str, user_id: str, result: Dict[str, Any]) -> None:
         """Attach server-generated face identity evidence to session."""
-        session = _active_voice_sessions.get(session_id)
-        if not session:
-            return
-        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
-            session["is_expired"] = True
-            logger.warning(f"Rejecting face evidence for expired session {session_id}")
-            return
-        if not session.get("user_id"):
-            session["user_id"] = user_id
-        session["face_evidence"] = result
+        VoiceSessionManager._store_bound_evidence(session_id, user_id, "face_evidence", result)
 
     @staticmethod
     def store_liveness_evidence(session_id: str, user_id: str, result: Dict[str, Any]) -> None:
         """Attach server-generated face liveness evidence to session."""
-        session = _active_voice_sessions.get(session_id)
-        if not session:
-            return
-        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
-            session["is_expired"] = True
-            logger.warning(f"Rejecting liveness evidence for expired session {session_id}")
-            return
-        if not session.get("user_id"):
-            session["user_id"] = user_id
-        session["liveness_evidence"] = result
+        VoiceSessionManager._store_bound_evidence(session_id, user_id, "liveness_evidence", result)
 
     @staticmethod
     def store_deepfake_evidence(session_id: str, user_id: str, result: Dict[str, Any]) -> None:
         """Attach server-generated deepfake analysis evidence to session."""
-        session = _active_voice_sessions.get(session_id)
-        if not session:
-            return
-        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
-            session["is_expired"] = True
-            logger.warning(f"Rejecting deepfake evidence for expired session {session_id}")
-            return
-        if not session.get("user_id"):
-            session["user_id"] = user_id
-        session["deepfake_evidence"] = result
+        VoiceSessionManager._store_bound_evidence(session_id, user_id, "deepfake_evidence", result)
 
     @staticmethod
     def get_session_evidence(session_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve pre-verified session evidence without consuming voice token."""
-        session = _active_voice_sessions.get(session_id)
+        session = VoiceSessionManager._load_session(session_id) if session_id else None
         if not session:
             return None
         if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
@@ -201,15 +287,7 @@ class VoiceSessionManager:
         Module 5 consumes this evidence after the voice endpoint has consumed the
         challenge.  The browser never sends scores back to the fusion endpoint.
         """
-        session = _active_voice_sessions.get(session_id)
-        if not session or not session.get("consumed"):
-            return
-        if time.time() > session.get("expires_at", 0) or session.get("is_expired"):
-            session["is_expired"] = True
-            return
-        if session.get("user_id") and session.get("user_id") != user_id:
-            return
-        session["voice_evidence"] = {
+        voice_evidence = {
             key: result.get(key) for key in (
                 "success", "error_code", "speaker_verdict", "voice_similarity",
                 "liveness_verdict", "liveness_score", "attack_type", "final_verdict",
@@ -218,10 +296,51 @@ class VoiceSessionManager:
                 "pad_pretrained", "pad_policy", "pad_score_semantic", "tau_speaker", "tau_pad",
             )
         }
+        VoiceSessionManager._store_bound_evidence(
+            session_id,
+            user_id,
+            "voice_evidence",
+            voice_evidence,
+            require_consumed=True,
+        )
 
     @staticmethod
     def consume_voice_evidence_for_fusion(session_id: str, user_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Return a session-bound voice result exactly once for final fusion."""
+        collection = VoiceSessionManager._collection()
+        if collection is not None:
+            now = time.time()
+            session = collection.find_one({"_id": session_id}) if session_id else None
+            if not session:
+                return None, "SESSION_NOT_FOUND"
+            if session.get("user_id") and session.get("user_id") != user_id:
+                return None, "SESSION_USER_MISMATCH"
+            if session.get("is_expired") or now > session.get("expires_at", 0):
+                return None, "SESSION_EXPIRED"
+            if not session.get("consumed"):
+                return None, "VOICE_EVIDENCE_NOT_READY"
+            if session.get("fusion_consumed"):
+                return None, "SESSION_ALREADY_USED"
+            evidence = session.get("voice_evidence")
+            if not evidence:
+                return None, "SESSION_ALREADY_USED"
+            consumed = collection.find_one_and_update(
+                {
+                    "_id": session_id,
+                    "user_id": user_id,
+                    "consumed": True,
+                    "fusion_consumed": {"$ne": True},
+                    "is_expired": {"$ne": True},
+                    "expires_at": {"$gt": now},
+                    "voice_evidence": {"$exists": True},
+                },
+                {"$set": {"fusion_consumed": True}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if not consumed:
+                return None, "SESSION_ALREADY_USED"
+            return consumed.get("voice_evidence"), None
+
         session = _active_voice_sessions.get(session_id)
         if not session:
             return None, "SESSION_NOT_FOUND"
