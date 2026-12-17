@@ -552,11 +552,21 @@ def test_document_verification_endpoint():
     _, buf = cv2.imencode(".jpg", img)
     doc_b64 = "data:image/jpeg;base64," + base64.b64encode(buf).decode("utf-8")
 
+    user_id = asyncio.run(UserRepository.create_user({
+        "email": f"doc-{uuid.uuid4().hex}@example.test",
+        "email_verified": True,
+        "consent_biometrics": True,
+        "password_reset_required": False,
+    }))
+    pre_token = asyncio.run(AuthenticationLifecycleService.issue_pre_auth_token(
+        user_id,
+        asyncio.run(UserRepository.get_by_id(user_id))["email"],
+    ))
     res = client.post("/api/v1/documents/verify", json={
-        "user_id": "usr_doc_test",
+        "user_id": user_id,
         "document_image_b64": doc_b64,
         "document_type": "NATIONAL_ID"
-    })
+    }, headers={"Authorization": f"Bearer {pre_token}"})
     assert res.status_code == 200
     data = res.json()
     assert "document_number" in data
@@ -568,14 +578,20 @@ def test_document_verification_endpoint():
 def test_enterprise_analytics_and_industry_templates():
     """Verify empirical benchmarks distinction and industry policy templates."""
     # 1. Analytics Overview
-    over_res = client.get("/api/v1/analytics/overview")
+    user_id = asyncio.run(UserRepository.create_user({
+        "email": f"analytics-{uuid.uuid4().hex}@example.test",
+        "email_verified": True,
+        "password_reset_required": False,
+    }))
+    access_token = asyncio.run(AuthenticationLifecycleService.issue_access_session(user_id))
+    over_res = client.get("/api/v1/analytics/overview", headers={"Authorization": f"Bearer {access_token}"})
     assert over_res.status_code == 200
     over_data = over_res.json()
     assert over_data["metric_type"] == "RUNTIME_TELEMETRY"
     assert "decision_distribution" in over_data
 
     # 2. Model Performance Benchmarks
-    bench_res = client.get("/api/v1/analytics/model-performance")
+    bench_res = client.get("/api/v1/analytics/model-performance", headers={"Authorization": f"Bearer {access_token}"})
     assert bench_res.status_code == 200
     bdata = bench_res.json()
     assert bdata["metric_type"] == "EMPIRICAL_BENCHMARK"
@@ -586,7 +602,7 @@ def test_enterprise_analytics_and_industry_templates():
     assert "module4_deepfake_detection" in models
 
     # 3. Industry Policy Templates
-    tpl_res = client.get("/api/v1/policies/templates")
+    tpl_res = client.get("/api/v1/policies/templates", headers={"Authorization": f"Bearer {access_token}"})
     assert tpl_res.status_code == 200
     templates = tpl_res.json()["templates"]
     tpl_ids = [t["template_id"] for t in templates]
@@ -597,7 +613,10 @@ def test_enterprise_analytics_and_industry_templates():
     assert "tpl_ecommerce_retail" in tpl_ids
 
     # 4. Apply a Template as active policy
-    apply_res = client.post("/api/v1/policies/templates/tpl_banking_fintech/apply?custom_name=Apex%20Core%20Wire%20Policy")
+    apply_res = client.post(
+        "/api/v1/policies/templates/tpl_banking_fintech/apply?custom_name=Apex%20Core%20Wire%20Policy",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     assert apply_res.status_code == 200
     applied_policy = apply_res.json()["policy"]
     assert applied_policy["requires_transaction_binding"] is True

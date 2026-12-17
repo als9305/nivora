@@ -20,7 +20,7 @@ from app.schemas.multimodal import MultimodalAuthRequest
 client = TestClient(app)
 
 
-def test_level1_multimodal_api_endpoint_structure():
+def test_level1_multimodal_api_endpoint_structure(access_headers):
     """Level 1 Integration Test: Verify POST /api/v1/authenticate/multimodal API response structure."""
     payload = {
         "user_id": "integration_user_01",
@@ -29,7 +29,8 @@ def test_level1_multimodal_api_endpoint_structure():
         "audio_pcm_base64": None
     }
 
-    response = client.post("/api/v1/authenticate/multimodal", json=payload)
+    headers, _ = access_headers
+    response = client.post("/api/v1/authenticate/multimodal", json=payload, headers=headers)
     assert response.status_code == 200
 
     data = response.json()
@@ -47,7 +48,7 @@ def test_level1_multimodal_api_endpoint_structure():
     assert data["phrase_match_status"] == "UNVALIDATED"
 
 
-def test_level1_multimodal_invalid_session_rejection():
+def test_level1_multimodal_invalid_session_rejection(access_headers):
     """Level 1 Integration Test: Verify invalid session challenge token results in REJECTED / HIGH risk."""
     payload = {
         "user_id": "integration_user_01",
@@ -56,7 +57,8 @@ def test_level1_multimodal_invalid_session_rejection():
         "audio_pcm_base64": None
     }
 
-    response = client.post("/api/v1/authenticate/multimodal", json=payload)
+    headers, _ = access_headers
+    response = client.post("/api/v1/authenticate/multimodal", json=payload, headers=headers)
     assert response.status_code == 200
 
     data = response.json()

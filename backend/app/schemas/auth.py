@@ -1,8 +1,9 @@
 import re
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, ConfigDict
 from typing import Optional, List, Dict, Any
 
 class UserRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1)
     full_name: Optional[str] = None
     username: Optional[str] = None
@@ -47,6 +48,7 @@ class UserRegisterResponse(BaseModel):
     message: str
 
 class UserLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: str = Field(..., min_length=1)
     password: str = Field(..., min_length=1)
 
@@ -87,6 +89,7 @@ class GoogleSessionResponse(BaseModel):
     client_id: str
 
 class GoogleVerifyTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id_token: str = Field(..., min_length=1)
     state: str = Field(..., min_length=1)
     nonce: str = Field(..., min_length=1)
@@ -106,6 +109,7 @@ class GoogleVerifyTokenResponse(BaseModel):
     message: str
 
 class EmailAddressRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: str = Field(..., min_length=1)
 
     @field_validator("email")
@@ -117,9 +121,11 @@ class EmailAddressRequest(BaseModel):
         return normalized
 
 class OneTimeTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     token: str = Field(..., min_length=1)
 
 class PasswordResetConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     token: str = Field(..., min_length=1)
     password: str = Field(..., min_length=12)
 

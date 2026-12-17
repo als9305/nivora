@@ -2,6 +2,17 @@
 
 DeepGuard exposes FastAPI REST endpoints for multi-modal security verification and DeepQShield deepfake detection.
 
+## Phase 3 Security
+
+- All member and biometric API routes require a valid Bearer access/pre-authentication token.
+- Integration routes require integration client credentials or a valid integration/member token.
+- CORS origins are explicit allowlists; wildcard origins are disabled.
+- Responses include anti-framing, MIME-sniffing, referrer, cache, and HSTS (production) headers.
+- Mutation endpoints are rate-limited. Authentication and recovery endpoints use stricter abuse limits.
+- Request bodies are limited to 10 MiB and multipart media uploads to 20 MiB.
+- Upload filenames are sanitized and only approved image/video extensions are accepted.
+- API documentation is disabled in production environments.
+
 ---
 
 ## DeepQShield Deepfake Detection Endpoints (`/api/v1/deepfake`)

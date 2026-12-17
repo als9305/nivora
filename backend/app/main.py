@@ -7,6 +7,7 @@ from app.database.mongodb import connect_to_mongo, close_mongo_connection
 from app.ml.model_loader import models
 from app.routes import health, auth, verification, dashboard, auth_session, integration, integration_gateway, platform_security
 from app.utils.logging import logger
+from app.utils.security_middleware import ApiSecurityMiddleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -22,36 +23,33 @@ app = FastAPI(
     title=settings.APP_NAME,
     description="Deepfake-Resilient Adaptive Multi-Modal Authentication Framework API",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if settings.ENV.strip().lower() in {"production", "prod"} else "/docs",
+    redoc_url=None if settings.ENV.strip().lower() in {"production", "prod"} else "/redoc",
+    openapi_url=None if settings.ENV.strip().lower() in {"production", "prod"} else "/openapi.json",
 )
 
-# CORS configuration - Set explicit origins and disable wildcard credential conflict
+# CORS configuration: explicit origins only. Configure CORS_ORIGINS in production.
+_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-        "*"
-    ],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Nivora-Client-Id", "X-Nivora-Client-Secret", "X-Nivora-Timestamp"],
 )
+app.add_middleware(ApiSecurityMiddleware)
 
 # Exception handlers to satisfy Requirement #20 (never crash)
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Global unhandled exception on {request.url.path}: {exc}", exc_info=True)
+    logger.error("Global unhandled exception on %s", request.url.path, exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "success": False,
             "error_code": "INTERNAL_SERVER_ERROR",
-            "message": "An unexpected error occurred during security processing. System recovered safely.",
-            "detail": str(exc) if settings.DEBUG else None
+            "message": "An unexpected error occurred during security processing.",
         }
     )
 

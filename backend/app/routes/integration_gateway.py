@@ -11,7 +11,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Header, Depends, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from app.database.repositories import (
     IntegrationAppRepository,
@@ -38,6 +38,7 @@ router = APIRouter(prefix="/api/v1/integrations", tags=["Nivora Adaptive Securit
 # ─────────────────────────────────────────────────────────────────────────────
 
 class RegisterApplicationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     app_name: str = Field(..., min_length=2, description="Application display name")
     organization_name: Optional[str] = Field("Enterprise Tenant", description="Owning organization")
     app_type: Optional[str] = Field("FINTECH", description="Category: BANKING, FINTECH, ENTERPRISE_SSO, HEALTHCARE, ECOMMERCE")
@@ -48,6 +49,7 @@ class RegisterApplicationRequest(BaseModel):
 
 
 class CreateVerificationSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user_id: str = Field(..., description="Target user identifier")
     external_user_id: Optional[str] = Field(None, description="External application's user ID")
     purpose: Optional[str] = Field("LOGIN", description="Authentication purpose: LOGIN, HIGH_VALUE_TRANSACTION, PASSWORD_RESET, PRIVILEGED_ACCESS")
@@ -59,17 +61,20 @@ class CreateVerificationSessionRequest(BaseModel):
 
 
 class CompleteVerificationSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     decision_override: Optional[str] = None  # Internal verification worker payload
     evidence: Optional[Dict[str, Any]] = None
 
 
 class TestWebhookPingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     app_id: Optional[str] = None
     webhook_url: Optional[str] = None
     secret: Optional[str] = None
 
 
 class CreatePolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=2)
     description: Optional[str] = "Custom policy"
     required_modules: List[str] = Field(default_factory=lambda: ["face_identity", "face_liveness"])
@@ -425,11 +430,16 @@ async def create_verification_session(
 
 
 @router.get("/verification-sessions/{session_id}", response_model=Dict[str, Any])
-async def get_verification_session(session_id: str):
+async def get_verification_session(
+    session_id: str,
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
+):
     """Retrieves live status and policy requirements of a verification session."""
     tx = await IntegrationTransactionRepository.get_by_session_id(session_id)
     if not tx:
         raise HTTPException(status_code=404, detail="Verification session not found.")
+    if tx.get("client_id") != client_app.get("client_id"):
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification session belongs to another integration."})
 
     now = time.time()
     is_expired = now > tx.get("expires_at", 0) and tx.get("status") == "PENDING"
@@ -460,7 +470,8 @@ async def get_verification_session(session_id: str):
 @router.post("/verification-sessions/{session_id}/complete", response_model=Dict[str, Any])
 async def complete_verification_session(
     session_id: str,
-    req: CompleteVerificationSessionRequest
+    req: CompleteVerificationSessionRequest,
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
 ):
     """
     Finalizes the verification session. Evaluates risk and dynamic policy,
@@ -470,6 +481,8 @@ async def complete_verification_session(
     tx = await IntegrationTransactionRepository.get_by_session_id(session_id)
     if not tx:
         raise HTTPException(status_code=404, detail="Verification session not found.")
+    if tx.get("client_id") != client_app.get("client_id"):
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification session belongs to another integration."})
 
     if tx.get("status") == "COMPLETED":
         raise HTTPException(
@@ -601,11 +614,16 @@ async def complete_verification_session(
 
 
 @router.post("/verification-sessions/{session_id}/cancel", response_model=Dict[str, Any])
-async def cancel_verification_session(session_id: str):
+async def cancel_verification_session(
+    session_id: str,
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
+):
     """Cancels a pending verification session."""
     tx = await IntegrationTransactionRepository.get_by_session_id(session_id)
     if not tx:
         raise HTTPException(status_code=404, detail="Session not found.")
+    if tx.get("client_id") != client_app.get("client_id"):
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification session belongs to another integration."})
     tx["status"] = "CANCELLED"
     await IntegrationTransactionRepository.save_transaction(tx)
     return {"success": True, "session_id": session_id, "status": "CANCELLED"}
@@ -616,7 +634,10 @@ async def cancel_verification_session(session_id: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/verification-results/{verification_id}", response_model=Dict[str, Any])
-async def get_verification_result(verification_id: str):
+async def get_verification_result(
+    verification_id: str,
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
+):
     """
     Returns the immutable, signed verification result.
     Biometric templates and raw embeddings are NEVER exposed.
@@ -624,6 +645,8 @@ async def get_verification_result(verification_id: str):
     res = await VerificationResultRepository.get_by_verification_id(verification_id)
     if not res:
         raise HTTPException(status_code=404, detail="Verification result not found.")
+    if res.get("client_id") != client_app.get("client_id"):
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification result belongs to another integration."})
     return {"success": True, "result": res}
 
 

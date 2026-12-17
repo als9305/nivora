@@ -1,5 +1,8 @@
 from fastapi.testclient import TestClient
 from app.main import app
+import asyncio
+from app.database.repositories import UserRepository
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 
 client = TestClient(app)
 
@@ -20,7 +23,13 @@ def test_risk_calculation_api():
         "device_risk": 10.0,
         "session_risk": 10.0
     }
-    response = client.post("/api/auth/calculate-risk", json=payload)
+    user_id = asyncio.run(UserRepository.create_user({
+        "email": "risk-test@example.test",
+        "email_verified": True,
+        "password_reset_required": False,
+    }))
+    token = asyncio.run(AuthenticationLifecycleService.issue_access_session(user_id))
+    response = client.post("/api/auth/calculate-risk", json=payload, headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     data = response.json()
     assert data["decision"] == "ALLOW"
@@ -28,7 +37,4 @@ def test_risk_calculation_api():
 
 def test_attack_simulation_api():
     response = client.post("/api/auth/simulate?simulation_type=DEEPFAKE_ATTACK")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["decision"] == "BLOCK"
-    assert data["attack_type"] == "DEEPFAKE_ATTACK"
+    assert response.status_code == 410

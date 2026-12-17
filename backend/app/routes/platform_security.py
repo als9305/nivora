@@ -13,7 +13,7 @@ Exposes endpoints for:
 
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Header, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 from app.services.transaction_binding_service import TransactionBindingService
 from app.services.device_trust_service import DeviceTrustService
@@ -35,6 +35,7 @@ router = APIRouter(prefix="/api/v1", tags=["Nivora Real-World Enterprise Securit
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TransactionBindingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     session_id: str
     user_id: str
     amount: float = Field(..., ge=0.0)
@@ -46,37 +47,44 @@ class TransactionBindingRequest(BaseModel):
 
 
 class TransactionVerifyApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     assertion_token: str
     expected_transaction: Dict[str, Any]
 
 
 class DeviceRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user_id: str
     device_name: str
     telemetry: Dict[str, Any]
 
 
 class DeviceEvaluateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user_id: str
     telemetry: Dict[str, Any]
 
 
 class AccountRecoveryInitiateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: str
     reason: Optional[str] = "LOST_DEVICE"
 
 
 class AccountRecoveryChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     challenge_code: str
 
 
 class AccountRecoveryReenrollRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     re_enrollment_ticket: str
     new_face_embedding: Optional[List[float]] = None
     new_voice_embedding: Optional[List[float]] = None
 
 
 class BiometricConsentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user_id: str
     tenant_id: Optional[str] = "default_enterprise"
     purpose: Optional[str] = "MULTIMODAL_AUTHENTICATION_AND_FRAUD_PREVENTION"
@@ -85,6 +93,7 @@ class BiometricConsentRequest(BaseModel):
 
 
 class DocumentVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user_id: str
     document_image_b64: str
     live_face_b64: Optional[str] = None
@@ -92,6 +101,7 @@ class DocumentVerifyRequest(BaseModel):
 
 
 class ResolveAlertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     resolver_notes: str
 
 
@@ -109,7 +119,7 @@ async def create_transaction_binding(
         session_id=req.session_id,
         user_id=req.user_id,
         client_id=x_nivora_client_id,
-        transaction=req.dict()
+        transaction=req.model_dump()
     )
     return {"success": True, **res}
 
@@ -392,8 +402,12 @@ async def get_minimal_claims(
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/documents/verify", response_model=Dict[str, Any])
-async def verify_identity_document(req: DocumentVerifyRequest):
+async def verify_identity_document(
+    req: DocumentVerifyRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Performs document OCR parsing, MRZ validation, and 1:1 face match against live selfie."""
+    await AuthenticationLifecycleService.require_pre_auth_identity(authorization, req.user_id)
     return await DocumentVerificationService.verify_identity_document(
         user_id=req.user_id,
         document_image_b64=req.document_image_b64,
@@ -432,9 +446,16 @@ async def list_document_providers():
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/analytics/overview", response_model=Dict[str, Any])
-async def get_analytics_overview(tenant_id: Optional[str] = Query(None)):
+async def get_analytics_overview(
+    tenant_id: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Retrieves real verification counts, decision distributions, latencies, and active fraud alerts."""
-    return await EnterpriseAnalyticsService.get_overview_analytics(tenant_id=tenant_id)
+    claims = await AuthenticationLifecycleService.require_access_identity(authorization)
+    authorized_tenant = claims.get("tenant_id")
+    if tenant_id is not None and tenant_id != authorized_tenant:
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Requested tenant does not match the authenticated tenant."})
+    return await EnterpriseAnalyticsService.get_overview_analytics(tenant_id=authorized_tenant or tenant_id)
 
 
 @router.get("/analytics/model-performance", response_model=Dict[str, Any])
