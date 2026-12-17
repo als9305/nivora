@@ -230,7 +230,7 @@ class TestFaceRegistrationQualityAndPersistence:
                 })
 
             assert resp.status_code == 401
-            assert resp.json()["detail"]["error_code"] == "INVALID_PRE_AUTH_TOKEN"
+            assert resp.json()["error_code"] == "AUTHENTICATION_REQUIRED"
 
     def test_enrollment_rejects_genuinely_blurred_frames_and_accepts_clear_repeated(self):
         """Genuinely blurry frames must be rejected; clear frames and repeated enrollments must succeed."""
@@ -262,15 +262,16 @@ class TestFaceRegistrationQualityAndPersistence:
 
         asyncio.run(run_test())
 
-    def test_authentication_liveness_still_enforces_active_challenge(self):
+    def test_authentication_liveness_still_enforces_active_challenge(self, access_headers):
         """Main authentication (/api/v1/liveness/check) must still enforce active challenges."""
         img = create_synthetic_face_image()
         b64 = cv2_to_base64(img)
         with TestClient(app) as client:
+            headers, _ = access_headers
             resp = client.post("/api/v1/liveness/check", json={
                 "frames_base64": [b64, b64, b64],
                 "challenge": "TURN_LEFT"
-            })
+            }, headers=headers)
             assert resp.status_code == 200
             data = resp.json()
             assert data["liveness"] in ("SPOOF", "INSUFFICIENT_EVIDENCE")

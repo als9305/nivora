@@ -9,8 +9,11 @@ import uuid
 import time
 import tempfile
 import base64
+import re
+from pathlib import PurePath
 from typing import Dict, Any, List
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, UploadFile, File, Form, Header
+from typing import Optional
 import cv2
 import numpy as np
 
@@ -27,6 +30,7 @@ from api.schemas.deepfake import (
 from video.analyzer import VideoDeepfakeAnalyzer, get_shared_deepfake_analyzer
 from app.utils.files import base64_to_cv2
 from security.signing import verify_deepfake_record
+from app.config import settings
 
 router = APIRouter(prefix="/api/v1/deepfake", tags=["Deepfake Engine (DeepQShield)"])
 
@@ -63,9 +67,12 @@ async def upload_and_analyze_file(file: UploadFile = File(...)):
     Direct multipart form-data upload for image or video media files.
     Extracts frames and runs DeepQShield analysis + PQC signing.
     """
-    filename = file.filename or "media_upload"
+    filename = PurePath(file.filename or "media_upload").name
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:180]
     content_type = file.content_type or ""
     contents = await file.read()
+    if len(contents) > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="UPLOAD_TOO_LARGE")
     
     if not contents:
         raise HTTPException(status_code=400, detail="EMPTY_FILE_SUBMITTED")
@@ -74,6 +81,13 @@ async def upload_and_analyze_file(file: UploadFile = File(...)):
         content_type.startswith("video/") or 
         filename.lower().endswith((".mp4", ".mov", ".avi", ".mkv", ".webm"))
     )
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".mp4", ".mov", ".avi", ".mkv", ".webm"}
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in allowed_extensions:
+        raise HTTPException(status_code=415, detail="UNSUPPORTED_MEDIA_TYPE")
+    if not is_video:
+        if content_type and not content_type.startswith("image/"):
+            raise HTTPException(status_code=415, detail="UNSUPPORTED_MEDIA_TYPE")
     
     frames_bgr = []
     
@@ -169,8 +183,16 @@ async def analyze_video(payload: VideoAnalysisRequest):
 
 
 @router.post("/live/start", response_model=Dict[str, Any])
-async def start_live_session(payload: LiveSessionStartRequest):
+async def start_live_session(
+    payload: LiveSessionStartRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Initialize a transient live video deepfake inspection session."""
+    from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
+    claims = await AuthenticationLifecycleService.require_pre_auth_identity(
+        authorization,
+        payload.user_id,
+    )
     session_id = str(uuid.uuid4())
     _live_sessions[session_id] = {
         "session_id": session_id,
@@ -188,11 +210,17 @@ async def start_live_session(payload: LiveSessionStartRequest):
 
 
 @router.post("/live/frame", response_model=Dict[str, Any])
-async def ingest_live_frame(payload: LiveSessionFrameRequest):
+async def ingest_live_frame(
+    payload: LiveSessionFrameRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Ingest an incremental video frame into an active live session."""
     session = _live_sessions.get(payload.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND_OR_EXPIRED")
+    if session.get("user_id"):
+        from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
+        claims = await AuthenticationLifecycleService.require_pre_auth_identity(authorization, session["user_id"])
         
     if time.time() - session["start_time"] > session["max_duration"]:
         _live_sessions.pop(payload.session_id, None)
@@ -217,11 +245,17 @@ async def ingest_live_frame(payload: LiveSessionFrameRequest):
 
 
 @router.post("/live/end", response_model=Dict[str, Any])
-async def end_live_session(payload: LiveSessionEndRequest):
+async def end_live_session(
+    payload: LiveSessionEndRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Conclude live analysis session and compute final temporal deepfake decision with PQC signature."""
     session = _live_sessions.pop(payload.session_id, None)
     if not session:
         raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND")
+    if session.get("user_id"):
+        from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
+        await AuthenticationLifecycleService.require_pre_auth_identity(authorization, session["user_id"])
         
     frames = session.get("frames", [])
     if not frames:

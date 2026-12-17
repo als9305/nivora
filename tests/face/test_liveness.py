@@ -178,11 +178,12 @@ def test_multi_domain_descriptors():
     assert "y_var" in chroma and "cb_var" in chroma and "cr_var" in chroma
 
 
-def test_liveness_api_endpoint_success(monkeypatch):
+def test_liveness_api_endpoint_success(monkeypatch, access_headers):
     """Test POST /api/v1/liveness/check REST API endpoint."""
     patch_available_test_model(monkeypatch)
     seq = [generate_face_b64(draw_face=True, offset=i * 4) for i in range(3)]
-    response = client.post("/api/v1/liveness/check", json={"frames_base64": seq, "user_id": "test_user_01"})
+    headers, _ = access_headers
+    response = client.post("/api/v1/liveness/check", json={"frames_base64": seq, "user_id": "test_user_01"}, headers=headers)
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
@@ -192,9 +193,10 @@ def test_liveness_api_endpoint_success(monkeypatch):
     assert "frames_analyzed" in data
 
 
-def test_liveness_api_endpoint_malformed():
+def test_liveness_api_endpoint_malformed(access_headers):
     """Test POST /api/v1/liveness/check with malformed request body."""
-    response = client.post("/api/v1/liveness/check", json={"invalid_field": "test"})
+    headers, _ = access_headers
+    response = client.post("/api/v1/liveness/check", json={"invalid_field": "test"}, headers=headers)
     assert response.status_code == 422  # Unprocessable Entity
 
 
@@ -381,7 +383,7 @@ def test_validate_active_challenge_blink_twice():
     assert details["performed"] is True
 
 
-def test_liveness_api_with_active_challenge_insufficient(monkeypatch):
+def test_liveness_api_with_active_challenge_insufficient(monkeypatch, access_headers):
     """Test POST /api/v1/liveness/check with unperformed active challenge returns INSUFFICIENT_EVIDENCE."""
     patch_available_test_model(monkeypatch)
     face_b64 = generate_face_b64(draw_face=True, offset=0)
@@ -389,11 +391,12 @@ def test_liveness_api_with_active_challenge_insufficient(monkeypatch):
 
     mock_crop = np.full((120, 120, 3), 128, dtype=np.uint8)
     with patch("backend.app.services.liveness_service.global_face_detector.process_frame", return_value={"status": "SINGLE_FACE_ACCEPTED", "face_count": 1, "face_crop": mock_crop}):
+        headers, _ = access_headers
         response = client.post("/api/v1/liveness/check", json={
             "frames_base64": static_seq,
             "user_id": "test_user_01",
             "challenge": "TURN_LEFT"
-        })
+        }, headers=headers)
         assert response.status_code == 200
         data = response.json()
         assert data["success"] is True
@@ -409,16 +412,17 @@ def test_liveness_api_with_active_challenge_insufficient(monkeypatch):
         assert "temporal_motion" in data
 
 
-def test_liveness_api_separate_evidence_and_diagnostics(monkeypatch):
+def test_liveness_api_separate_evidence_and_diagnostics(monkeypatch, access_headers):
     """Verify separate evidence return blocks: passive_liveness, temporal_motion, and challenge."""
     patch_available_test_model(monkeypatch)
     frames_b64 = [generate_face_b64(draw_face=True, offset=i * 5) for i in range(6)]
+    headers, _ = access_headers
     response = client.post("/api/v1/liveness/check", json={
         "frames_base64": frames_b64,
         "user_id": "test_user_02",
         "challenge": "TURN_LEFT",
         "challenge_evidence": {"coordinate_convention": "user-view"}
-    })
+    }, headers=headers)
     assert response.status_code == 200
     data = response.json()
     assert "passive_liveness" in data
@@ -431,7 +435,7 @@ def test_liveness_api_separate_evidence_and_diagnostics(monkeypatch):
     assert "landmarks_detected" in data["challenge"]
 
 
-def test_missing_face_checkpoint_marks_model_unavailable(monkeypatch):
+def test_missing_face_checkpoint_marks_model_unavailable(monkeypatch, access_headers):
     """Without a face PAD checkpoint, liveness fails closed before classification."""
     monkeypatch.setattr(LivenessService, "_model", None)
     monkeypatch.setattr(LivenessService, "_model_load_attempted", False)
@@ -448,9 +452,11 @@ def test_missing_face_checkpoint_marks_model_unavailable(monkeypatch):
     assert result["liveness"] == "INSUFFICIENT_EVIDENCE"
 
     frame = generate_face_b64()
+    headers, _ = access_headers
     api_result = client.post(
         "/api/v1/liveness/check",
         json={"frames_base64": [frame]},
+        headers=headers,
     )
     assert api_result.status_code == 200
     assert api_result.json()["success"] is False

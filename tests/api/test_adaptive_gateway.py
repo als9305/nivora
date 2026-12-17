@@ -18,9 +18,10 @@ from app.services.webhook_service import WebhookService
 client = TestClient(app)
 
 
-def test_public_key_discovery():
+def test_public_key_discovery(access_headers):
     """Verify public verification key and metadata are returned."""
-    res = client.get("/api/v1/integrations/public-key")
+    headers, _ = access_headers
+    res = client.get("/api/v1/integrations/public-key", headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
@@ -30,9 +31,10 @@ def test_public_key_discovery():
     assert "key_id" in data
 
 
-def test_policies_endpoint():
+def test_policies_endpoint(access_headers):
     """Verify predefined system policies can be retrieved."""
-    res = client.get("/api/v1/integrations/policies")
+    headers, _ = access_headers
+    res = client.get("/api/v1/integrations/policies", headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
@@ -64,13 +66,17 @@ def test_application_lifecycle():
     assert client_secret.startswith("nvr_sec_")
 
     # 2. List Apps
-    list_res = client.get("/api/v1/integrations/applications")
+    creds = {
+        "X-Nivora-Client-Id": client_id,
+        "X-Nivora-Client-Secret": client_secret,
+    }
+    list_res = client.get("/api/v1/integrations/applications", headers=creds)
     assert list_res.status_code == 200
     list_data = list_res.json()
     assert any(a["app_id"] == app_id for a in list_data["apps"])
 
     # 3. Rotate Secret
-    rot_res = client.post(f"/api/v1/integrations/applications/{app_id}/rotate-secret")
+    rot_res = client.post(f"/api/v1/integrations/applications/{app_id}/rotate-secret", headers=creds)
     assert rot_res.status_code == 200
     rot_data = rot_res.json()
     assert rot_data["success"] is True
@@ -78,7 +84,8 @@ def test_application_lifecycle():
     assert new_secret != client_secret
 
     # 4. Revoke (Delete) App
-    del_res = client.delete(f"/api/v1/integrations/applications/{app_id}")
+    creds["X-Nivora-Client-Secret"] = new_secret
+    del_res = client.delete(f"/api/v1/integrations/applications/{app_id}", headers=creds)
     assert del_res.status_code == 200
     del_data = del_res.json()
     assert del_data["success"] is True
@@ -134,6 +141,11 @@ def test_verification_session_and_assertion():
                 "voice_similarity": 0.82,
                 "deepfake_probability": 0.02
             }
+        },
+        headers={
+            "X-Nivora-Client-Id": cid,
+            "X-Nivora-Client-Secret": csec,
+            "X-Nivora-Timestamp": now_ts,
         }
     )
     assert complete_res.status_code == 200
@@ -146,7 +158,7 @@ def test_verification_session_and_assertion():
 
     # 4. Fetch Verification Result
     result_res = client.get(
-        f"/api/v1/integrations/verification-results/{session_id}",
+        f"/api/v1/integrations/verification-results/{cdata['verification_id']}",
         headers={
             "X-Nivora-Client-Id": cid,
             "X-Nivora-Client-Secret": csec,
@@ -162,10 +174,20 @@ def test_verification_session_and_assertion():
 
 def test_ssrf_webhook_protection():
     """Verify that dangerous private IP endpoints are rejected for webhooks."""
-    res = client.post("/api/v1/integrations/webhooks/test-ping", json={
-        "webhook_url": "http://169.254.169.254/latest/meta-data/",
-        "secret": "test_secret_123"
+    reg_res = client.post("/api/v1/integrations/applications", json={
+        "app_name": "SSRF Test App",
+        "allowed_callbacks": ["https://example.test/callback"],
+        "policy_id": "pol_standard_login",
     })
+    reg = reg_res.json()
+    res = client.post(
+        "/api/v1/integrations/webhooks/test-ping",
+        json={"webhook_url": "http://169.254.169.254/latest/meta-data/", "secret": "test_secret_123"},
+        headers={
+            "X-Nivora-Client-Id": reg["client_id"],
+            "X-Nivora-Client-Secret": reg["client_secret"],
+        },
+    )
     # Should be rejected with 400 Bad Request
     assert res.status_code == 400
     detail = res.json()["detail"]

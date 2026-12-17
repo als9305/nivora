@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     USE_IN_MEMORY_DB_FALLBACK: bool = True
 
     GEMINI_API_KEY: Optional[str] = ""
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    MAX_REQUEST_BYTES: int = 10_485_760
+    MAX_UPLOAD_BYTES: int = 20_971_520
 
     # Biometric Template Protection Key (32-byte secret for AES-GCM AEAD)
     BIOMETRIC_ENCRYPTION_KEY: str = _DEFAULT_BIOMETRIC_ENCRYPTION_KEY

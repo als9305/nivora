@@ -38,8 +38,9 @@ def _make_dummy_base64_frame() -> str:
     return base64.b64encode(buffer).decode('utf-8')
 
 
-def test_model_info_endpoint():
-    res = client.get("/api/v1/deepfake/model/info")
+def test_model_info_endpoint(access_headers):
+    headers, _ = access_headers
+    res = client.get("/api/v1/deepfake/model/info", headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["model_name"] == "DeepQShield"
@@ -48,9 +49,10 @@ def test_model_info_endpoint():
     assert data["pqc_security"]["key_exchange"] == "Kyber1024 KEM"
 
 
-def test_analyze_image_endpoint():
+def test_analyze_image_endpoint(access_headers):
+    headers, _ = access_headers
     b64_frame = _make_dummy_base64_frame()
-    res = client.post("/api/v1/deepfake/image", json={"image_base64": b64_frame})
+    res = client.post("/api/v1/deepfake/image", json={"image_base64": b64_frame}, headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "SUCCESS"
@@ -58,18 +60,20 @@ def test_analyze_image_endpoint():
     assert data["integrity"]["hash_algorithm"] == "SHA3-256"
 
 
-def test_analyze_video_endpoint():
+def test_analyze_video_endpoint(access_headers):
+    headers, _ = access_headers
     frames = [_make_dummy_base64_frame() for _ in range(3)]
-    res = client.post("/api/v1/deepfake/video", json={"frames_base64": frames})
+    res = client.post("/api/v1/deepfake/video", json={"frames_base64": frames}, headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "SUCCESS"
     assert data["payload"]["input"]["frames_analyzed"] == 3
 
 
-def test_live_session_flow():
+def test_live_session_flow(pre_auth_headers):
+    headers, user_id = pre_auth_headers
     # 1. Start live session
-    start_res = client.post("/api/v1/deepfake/live/start", json={"user_id": "user_test_101"})
+    start_res = client.post("/api/v1/deepfake/live/start", json={"user_id": user_id}, headers=headers)
     assert start_res.status_code == 200
     session_id = start_res.json()["session_id"]
     
@@ -79,18 +83,18 @@ def test_live_session_flow():
             "session_id": session_id,
             "frame_base64": _make_dummy_base64_frame(),
             "frame_timestamp": i * 0.5
-        })
+        }, headers=headers)
         assert frame_res.status_code == 200
         
     # 3. End live session & verify result record
-    end_res = client.post("/api/v1/deepfake/live/end", json={"session_id": session_id})
+    end_res = client.post("/api/v1/deepfake/live/end", json={"session_id": session_id}, headers=headers)
     assert end_res.status_code == 200
     result_data = end_res.json()
     assert result_data["status"] == "SUCCESS"
     
     # 4. Fetch result by analysis ID & verify signature
     analysis_id = result_data["payload"]["analysis_id"]
-    fetch_res = client.get(f"/api/v1/deepfake/result/{analysis_id}")
+    fetch_res = client.get(f"/api/v1/deepfake/result/{analysis_id}", headers=headers)
     assert fetch_res.status_code == 200
     fetch_data = fetch_res.json()
     assert fetch_data["integrity_verification"]["valid"] is True

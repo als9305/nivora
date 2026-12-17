@@ -204,10 +204,11 @@ class TestFaceIdentityModule:
 
         asyncio.run(run_test())
 
-    def test_api_face_endpoints(self):
+    def test_api_face_endpoints(self, pre_auth_headers):
+        headers, authenticated_user_id = pre_auth_headers
         with patch("app.services.liveness_service.LivenessService.evaluate_passive_liveness", return_value={"success": True, "liveness": "LIVE", "score": 0.95, "details": {}}):
             with TestClient(app) as client:
-                user_id = "api_test_user_crypto"
+                user_id = authenticated_user_id
                 img = create_synthetic_face_image()
                 b64 = cv2_to_base64(img)
 
@@ -215,7 +216,7 @@ class TestFaceIdentityModule:
                 enroll_resp = client.post("/api/v1/face/enroll", json={
                     "user_id": user_id,
                     "images_base64": [b64, b64, b64]
-                })
+                }, headers=headers)
                 assert enroll_resp.status_code == 200
                 data = enroll_resp.json()
                 assert data["success"] is True
@@ -225,7 +226,7 @@ class TestFaceIdentityModule:
                 verify_resp = client.post("/api/v1/face/verify", json={
                     "user_id": user_id,
                     "image_base64": b64
-                })
+                }, headers=headers)
                 assert verify_resp.status_code == 200
                 vdata = verify_resp.json()
                 assert vdata["success"] is True
@@ -236,7 +237,7 @@ class TestFaceIdentityModule:
                 assert "decrypted_template" not in vdata
 
                 # Test GET /api/v1/face/template/{user_id}
-                temp_resp = client.get(f"/api/v1/face/template/{user_id}")
+                temp_resp = client.get(f"/api/v1/face/template/{user_id}", headers=headers)
                 assert temp_resp.status_code == 200
                 tdata = temp_resp.json()
                 assert tdata["enrolled"] is True
@@ -245,6 +246,6 @@ class TestFaceIdentityModule:
                 assert "embedding" not in tdata["template"]
 
                 # Test DELETE /api/v1/face/template/{user_id}
-                del_resp = client.delete(f"/api/v1/face/template/{user_id}")
+                del_resp = client.delete(f"/api/v1/face/template/{user_id}", headers=headers)
                 assert del_resp.status_code == 200
                 assert del_resp.json()["success"] is True
