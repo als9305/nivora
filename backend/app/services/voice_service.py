@@ -305,6 +305,46 @@ class VoiceSessionManager:
         )
 
     @staticmethod
+    def consume_gateway_evidence(session_id: str, user_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Atomically consume a server-bound authentication evidence bundle once."""
+        collection = VoiceSessionManager._collection()
+        if collection is not None:
+            now = time.time()
+            consumed = collection.find_one_and_update(
+                {
+                    "_id": session_id,
+                    "user_id": user_id,
+                    "is_expired": {"$ne": True},
+                    "expires_at": {"$gt": now},
+                    "gateway_consumed": {"$ne": True},
+                },
+                {"$set": {"gateway_consumed": True, "gateway_consumed_at": now}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if not consumed:
+                current = collection.find_one({"_id": session_id})
+                if not current:
+                    return None, "SESSION_NOT_FOUND"
+                if current.get("is_expired") or current.get("expires_at", 0) <= now:
+                    return None, "SESSION_EXPIRED"
+                if current.get("gateway_consumed"):
+                    return None, "SESSION_ALREADY_USED"
+                return None, "SESSION_USER_MISMATCH"
+            return consumed, None
+
+        session = _active_voice_sessions.get(session_id)
+        if not session:
+            return None, "SESSION_NOT_FOUND"
+        if session.get("user_id") and session.get("user_id") != user_id:
+            return None, "SESSION_USER_MISMATCH"
+        if session.get("is_expired") or time.time() > session.get("expires_at", 0):
+            return None, "SESSION_EXPIRED"
+        if session.get("gateway_consumed"):
+            return None, "SESSION_ALREADY_USED"
+        session["gateway_consumed"] = True
+        return dict(session), None
+
+    @staticmethod
     def consume_voice_evidence_for_fusion(session_id: str, user_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Return a session-bound voice result exactly once for final fusion."""
         collection = VoiceSessionManager._collection()

@@ -6,6 +6,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
+from pymongo import ReturnDocument
 from app.database import mongodb
 from app.config import settings
 from app.utils.logging import logger
@@ -521,6 +522,35 @@ class IntegrationAppRepository:
 
 class IntegrationTransactionRepository:
     """Repository for external application authentication transactions."""
+    _completion_locks = threading.RLock()
+
+    @classmethod
+    async def claim_completion(cls, session_id: str) -> Optional[Dict[str, Any]]:
+        """Atomically moves a pending transaction to in-progress finalization."""
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                doc = await mongodb.db.integration_transactions.find_one_and_update(
+                    {"session_id": session_id, "status": "PENDING"},
+                    {"$set": {"status": "FINALIZING", "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    return_document=ReturnDocument.AFTER,
+                )
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+                return None
+            except Exception as exc:
+                raise RuntimeError("Could not atomically reserve verification transaction.") from exc
+        with cls._completion_locks:
+            tx = next(
+                (value for value in _in_memory_integration_txs.values()
+                 if value.get("session_id") == session_id),
+                None,
+            )
+            if not tx or tx.get("status") != "PENDING":
+                return None
+            tx["status"] = "FINALIZING"
+            tx["updated_at"] = datetime.now(timezone.utc).isoformat()
+            return dict(tx)
     @staticmethod
     async def save_transaction(tx_data: Dict[str, Any]) -> str:
         req_id = tx_data["request_id"]

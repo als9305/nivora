@@ -22,14 +22,14 @@ client = TestClient(app)
 
 def test_level1_multimodal_api_endpoint_structure(access_headers):
     """Level 1 Integration Test: Verify POST /api/v1/authenticate/multimodal API response structure."""
+    headers, user_id = access_headers
     payload = {
-        "user_id": "integration_user_01",
+        "user_id": user_id,
         "challenge_token": None,
         "face_image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         "audio_pcm_base64": None
     }
 
-    headers, _ = access_headers
     response = client.post("/api/v1/authenticate/multimodal", json=payload, headers=headers)
     assert response.status_code == 200
 
@@ -50,14 +50,14 @@ def test_level1_multimodal_api_endpoint_structure(access_headers):
 
 def test_level1_multimodal_invalid_session_rejection(access_headers):
     """Level 1 Integration Test: Verify invalid session challenge token results in REJECTED / HIGH risk."""
+    headers, user_id = access_headers
     payload = {
-        "user_id": "integration_user_01",
+        "user_id": user_id,
         "challenge_token": "invalid_fake_session_12345",
         "face_image_base64": None,
         "audio_pcm_base64": None
     }
 
-    headers, _ = access_headers
     response = client.post("/api/v1/authenticate/multimodal", json=payload, headers=headers)
     assert response.status_code == 200
 

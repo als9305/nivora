@@ -4,6 +4,21 @@
 
 Module 5 serves as the unified multimodal orchestrator and evidence-based decision engine for DeepGuard. It connects the four previously locked modules (Module 1 DeepQShield, Module 2 Face Identity, Module 3 Face Liveness, and Module 4 Voice Authentication & Audio PAD) into a single end-to-end security pipeline without modifying their internal locked code.
 
+## Adaptive Security Gateway
+
+Protected verification completion is enforced by `AdaptiveSecurityGateway`.  The
+gateway is fail-closed and emits only `ALLOW`, `DENY`, or `STEP_UP`.
+
+- Evidence is read only from server-bound session records. Client evidence,
+  biometric scores, and `decision_override` values are ignored.
+- Device trust, session validity, replay state, dynamic policy, and the existing
+  risk engine are evaluated together.
+- Missing evidence, expired or replayed sessions, revoked/automated devices,
+  dependency failures, and unrecognized device contexts do not produce allow.
+- Gateway decisions are auditable and written to `AuthLogRepository` without
+  credentials, JWTs, embeddings, or biometric templates.
+- Configurable thresholds: `GATEWAY_STEP_UP_RISK` and `GATEWAY_DENY_RISK`.
+
 ```mermaid
 flowchart TD
     subgraph INPUTS["Production Client Sensing (No File Uploads)"]

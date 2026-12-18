@@ -23,11 +23,10 @@ from app.database.repositories import (
 )
 from app.services.integration_service import _hash_secret, _verify_secret
 from app.services.policy_engine import DynamicPolicyEngine
-from app.services.risk_engine import AdaptiveRiskEngine
-from app.services.decision_engine import AdaptiveDecisionEngine
 from app.services.crypto_assertion_service import CryptoAssertionService
 from app.services.webhook_service import WebhookService
 from app.services.voice_service import VoiceSessionManager
+from app.services.adaptive_security_gateway import AdaptiveSecurityGateway
 from app.utils.logging import logger
 
 router = APIRouter(prefix="/api/v1/integrations", tags=["Nivora Adaptive Security Gateway"])
@@ -62,8 +61,10 @@ class CreateVerificationSessionRequest(BaseModel):
 
 class CompleteVerificationSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision_override: Optional[str] = None  # Internal verification worker payload
-    evidence: Optional[Dict[str, Any]] = None
+    decision_override: Optional[str] = Field(default=None, exclude=True)  # Deprecated and ignored
+    evidence: Optional[Dict[str, Any]] = Field(default=None, exclude=True)  # Deprecated; ignored
+    device_id: Optional[str] = None
+    telemetry: Optional[Dict[str, Any]] = None
 
 
 class TestWebhookPingRequest(BaseModel):
@@ -86,6 +87,53 @@ class CreatePolicyRequest(BaseModel):
     inconclusive_action: Optional[str] = "STEP_UP"
     session_ttl_seconds: Optional[int] = 300
     requires_transaction_binding: Optional[bool] = False
+
+
+def _server_evidence_from_session(session: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize evidence that was produced and bound by server-side modules."""
+    evidence: Dict[str, Any] = {}
+    face = session.get("face_evidence")
+    if isinstance(face, dict):
+        score = face.get("similarity_score", face.get("face_score"))
+        if isinstance(score, (int, float)):
+            evidence["face_similarity"] = float(score)
+            evidence["face_matched"] = face.get("matched") is True
+
+    liveness = session.get("liveness_evidence")
+    if isinstance(liveness, dict):
+        score = liveness.get("score")
+        if isinstance(score, (int, float)):
+            evidence["liveness_score"] = float(score)
+        evidence["liveness_verdict"] = "LIVE" if (
+            liveness.get("success") is True and liveness.get("liveness") == "LIVE"
+        ) else ("SPOOF" if liveness.get("liveness") == "SPOOF" else "INSUFFICIENT_EVIDENCE")
+
+    deepfake = session.get("deepfake_evidence")
+    if isinstance(deepfake, dict):
+        probability = deepfake.get("deepfake_probability")
+        if probability is None:
+            payload = deepfake.get("payload")
+            probability = payload.get("result", {}).get("video_fake_probability") if isinstance(payload, dict) else None
+        if isinstance(probability, (int, float)):
+            evidence["deepfake_probability"] = float(probability)
+
+    voice = session.get("voice_evidence")
+    if isinstance(voice, dict):
+        voice_evaluated = voice.get("success") is True
+        evidence["voice_evaluated"] = voice_evaluated
+        if isinstance(voice.get("voice_similarity"), (int, float)):
+            evidence["voice_similarity"] = float(voice["voice_similarity"])
+        evidence["voice_matched"] = (
+            voice_evaluated
+            and voice.get("final_verdict") == "AUTHENTICATED"
+            and voice.get("phrase_match") is True
+        )
+
+    if isinstance(session.get("audio_pad_evidence"), dict):
+        audio = session["audio_pad_evidence"]
+        evidence["audio_pad_evaluated"] = True
+        evidence["audio_pad_verdict"] = "SPOOF" if audio.get("status") == "SPOOF" else "BONAFIDE"
+    return evidence
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -472,23 +520,36 @@ async def complete_verification_session(
     session_id: str,
     req: CompleteVerificationSessionRequest,
     client_app: Dict[str, Any] = Depends(authenticate_external_client),
+    client_ip: Optional[str] = Header("127.0.0.1", alias="X-Forwarded-For"),
 ):
     """
     Finalizes the verification session. Evaluates risk and dynamic policy,
     mints a signed verification assertion, and dispatches webhooks.
     Enforces single-use consumption.
     """
-    tx = await IntegrationTransactionRepository.get_by_session_id(session_id)
+    existing = await IntegrationTransactionRepository.get_by_session_id(session_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Verification session not found.")
+    if existing.get("client_id") != client_app.get("client_id"):
+        raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification session belongs to another integration."})
+    if existing.get("status") == "EXPIRED":
+        raise HTTPException(status_code=400, detail={"success": False, "error_code": "SESSION_EXPIRED", "message": "Verification session has expired."})
+
+    tx = await IntegrationTransactionRepository.claim_completion(session_id)
     if not tx:
+        if existing and existing.get("status") == "COMPLETED":
+            raise HTTPException(
+                status_code=400,
+                detail={"success": False, "error_code": "SESSION_ALREADY_CONSUMED", "message": "Verification session has already been finalized."}
+            )
+        if existing and existing.get("status") == "FINALIZING":
+            raise HTTPException(
+                status_code=409,
+                detail={"success": False, "error_code": "SESSION_COMPLETION_IN_PROGRESS", "message": "Verification session is currently being finalized."}
+            )
         raise HTTPException(status_code=404, detail="Verification session not found.")
     if tx.get("client_id") != client_app.get("client_id"):
         raise HTTPException(status_code=403, detail={"success": False, "error_code": "TENANT_MISMATCH", "message": "Verification session belongs to another integration."})
-
-    if tx.get("status") == "COMPLETED":
-        raise HTTPException(
-            status_code=400,
-            detail={"success": False, "error_code": "SESSION_ALREADY_CONSUMED", "message": "Verification session has already been finalized."}
-        )
 
     now = time.time()
     if now > tx.get("expires_at", 0):
@@ -505,28 +566,51 @@ async def complete_verification_session(
         "purpose": tx.get("purpose", "LOGIN"),
         "amount": tx.get("amount", 0.0),
         "currency": tx.get("currency", "USD"),
-        "user_id": tx.get("user_id")
+        "user_id": tx.get("user_id"),
+        "session_id": session_id,
+        "request_id": tx.get("request_id"),
+        "client_id": tx.get("client_id"),
+        "tenant_id": client_app.get("organization_name"),
     }
 
-    evidence = req.evidence or {}
+    try:
+        session = VoiceSessionManager.get_session_evidence(session_id, tx.get("user_id"))
+    except Exception as exc:
+        logger.error("Could not validate gateway authentication session: %s", exc, exc_info=True)
+        session = None
+    evidence = _server_evidence_from_session(session) if session else {}
+    session_valid = session is not None
+    replayed = bool(session and (session.get("fusion_consumed") or session.get("gateway_consumed")))
 
-    # 2. Risk Engine Evaluation
-    risk_assessment = AdaptiveRiskEngine.evaluate_risk(
-        context=context,
-        evidence=evidence,
-        recent_failures_count=0,
-        session_elapsed_ratio=(now - (tx.get("expires_at", now) - 300)) / 300.0
+    device_assessment = await AdaptiveSecurityGateway.evaluate_device(
+        user_id=tx.get("user_id"),
+        client_ip=(client_ip or "unknown").split(",", 1)[0].strip(),
+        telemetry=req.telemetry,
     )
 
-    # 3. Decision Engine Evaluation
-    decision_result = AdaptiveDecisionEngine.evaluate(
+    # 2-3. Central gateway evaluation; caller-supplied evidence and decision_override are ignored.
+    decision_result = await AdaptiveSecurityGateway.evaluate(
         policy=policy,
         evidence=evidence,
-        risk_assessment=risk_assessment,
-        is_session_valid=True
+        context=context,
+        session_valid=session_valid,
+        replayed=replayed,
+        device_assessment=device_assessment,
+        recent_failures_count=0,
+        session_elapsed_ratio=max(0.0, min(1.0, (now - (tx.get("expires_at", now) - 300)) / 300.0)),
     )
 
     final_decision = decision_result["decision"]
+    _, consume_error = VoiceSessionManager.consume_gateway_evidence(session_id, tx.get("user_id"))
+    if consume_error:
+        final_decision = "DENY"
+        decision_result["decision"] = "DENY"
+        decision_result["authorization"] = "DENY"
+        decision_result["reason_codes"] = list(dict.fromkeys(
+            decision_result.get("reason_codes", []) + [consume_error]
+        ))
+        decision_result["risk_score"] = 100.0
+        decision_result["risk_level"] = "CRITICAL"
     verification_id = f"verif_{uuid.uuid4().hex[:16]}"
 
     # 4. Sign Verification Assertion
@@ -536,8 +620,8 @@ async def complete_verification_session(
         client_id=tx["client_id"],
         user_id=tx["user_id"],
         decision=final_decision,
-        risk_level=risk_assessment["risk_level"],
-        risk_score=risk_assessment["risk_score"],
+        risk_level=decision_result["risk_level"],
+        risk_score=decision_result["risk_score"],
         policy_id=policy["policy_id"],
         policy_version=policy.get("version", "1.0.0"),
         reason_codes=decision_result["reason_codes"]
@@ -554,8 +638,8 @@ async def complete_verification_session(
         "user_id": tx["user_id"],
         "decision": final_decision,
         "authorization_decision": final_decision,
-        "risk_level": risk_assessment["risk_level"],
-        "risk_score": risk_assessment["risk_score"],
+        "risk_level": decision_result["risk_level"],
+        "risk_score": decision_result["risk_score"],
         "policy_id": policy["policy_id"],
         "policy_version": policy.get("version", "1.0.0"),
         "reason_codes": decision_result["reason_codes"],
@@ -571,8 +655,8 @@ async def complete_verification_session(
     tx["status"] = "COMPLETED"
     tx["decision"] = final_decision
     tx["authorization"] = final_decision
-    tx["risk_level"] = risk_assessment["risk_level"]
-    tx["risk_score"] = risk_assessment["risk_score"]
+    tx["risk_level"] = decision_result["risk_level"]
+    tx["risk_score"] = decision_result["risk_score"]
     tx["completed_at"] = now_iso
     tx["verification_id"] = verification_id
     tx["signed_token"] = signed_pack["signed_assertion"]
@@ -580,7 +664,13 @@ async def complete_verification_session(
 
     # 6. Dispatch Webhook
     if tx.get("app_id"):
-        event_name = "verification.completed" if final_decision == "ALLOW" else "verification.denied"
+        event_name = (
+            "verification.completed"
+            if final_decision == "ALLOW"
+            else "verification.step_up"
+            if final_decision == "STEP_UP"
+            else "verification.denied"
+        )
         import asyncio
         asyncio.create_task(
             WebhookService.dispatch_webhook(
@@ -592,8 +682,8 @@ async def complete_verification_session(
                     "session_id": session_id,
                     "user_id": tx["user_id"],
                     "decision": final_decision,
-                    "risk_level": risk_assessment["risk_level"],
-                    "risk_score": risk_assessment["risk_score"],
+                    "risk_level": decision_result["risk_level"],
+                    "risk_score": decision_result["risk_score"],
                     "reason_codes": decision_result["reason_codes"],
                     "signed_assertion": signed_pack["signed_assertion"]
                 }
@@ -605,8 +695,8 @@ async def complete_verification_session(
         "verification_id": verification_id,
         "session_id": session_id,
         "decision": final_decision,
-        "risk_level": risk_assessment["risk_level"],
-        "risk_score": risk_assessment["risk_score"],
+        "risk_level": decision_result["risk_level"],
+        "risk_score": decision_result["risk_score"],
         "reason_codes": decision_result["reason_codes"],
         "signed_assertion": signed_pack["signed_assertion"],
         "pqc_signature": signed_pack["pqc_signature"]
