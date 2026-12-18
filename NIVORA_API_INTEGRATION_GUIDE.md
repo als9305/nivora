@@ -18,6 +18,12 @@ The response decision is one of `ALLOW`, `DENY`, or `STEP_UP`. Missing evidence,
 expired/replayed sessions, revoked or suspicious devices, and dependency failures
 fail closed.
 
+### Risk and policy audit
+
+Normalized risk evaluations are immutable audit records. They contain decision,
+risk score, policy version, reason codes, tenant scope, and device trust status,
+but not credentials, JWTs, embeddings, or raw biometric evidence.
+
 Nivora provides an external integration layer enabling third-party enterprise applications (such as banking portals, privileged access gateways, telemedicine platforms, or critical infrastructure systems) to delegate multimodal identity and deepfake verification to Nivora.
 
 ### The Integration Workflow

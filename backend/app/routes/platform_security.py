@@ -500,10 +500,24 @@ async def list_policy_templates():
 
 
 @router.post("/policies/templates/{template_id}/apply", response_model=Dict[str, Any])
-async def apply_policy_template(template_id: str, custom_name: Optional[str] = Query(None)):
+async def apply_policy_template(
+    template_id: str,
+    custom_name: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
     """Instantiates an industry policy template into the tenant's active policy registry."""
     try:
-        policy = IndustryTemplatesService.instantiate_template_as_policy(template_id, custom_name)
+        claims = await AuthenticationLifecycleService.require_access_identity(authorization)
+        tenant_id = claims.get("tenant_id")
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            tenant_id = "default_enterprise"
+        policy = IndustryTemplatesService.instantiate_template_as_policy(
+            template_id,
+            custom_name,
+            organization_id=tenant_id,
+        )
         return {"success": True, "policy": policy, "message": f"Instantiated template '{template_id}' as active policy."}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

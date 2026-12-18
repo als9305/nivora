@@ -19,7 +19,8 @@ from app.database.repositories import (
     VerificationResultRepository,
     WebhookDeliveryRepository,
     ApiUsageRepository,
-    AuthLogRepository
+    AuthLogRepository,
+    RiskEvaluationRepository,
 )
 from app.services.integration_service import _hash_secret, _verify_secret
 from app.services.policy_engine import DynamicPolicyEngine
@@ -27,6 +28,7 @@ from app.services.crypto_assertion_service import CryptoAssertionService
 from app.services.webhook_service import WebhookService
 from app.services.voice_service import VoiceSessionManager
 from app.services.adaptive_security_gateway import AdaptiveSecurityGateway
+from app.services.authentication_lifecycle_service import AuthenticationLifecycleService
 from app.utils.logging import logger
 
 router = APIRouter(prefix="/api/v1/integrations", tags=["Nivora Adaptive Security Gateway"])
@@ -87,11 +89,16 @@ class CreatePolicyRequest(BaseModel):
     inconclusive_action: Optional[str] = "STEP_UP"
     session_ttl_seconds: Optional[int] = 300
     requires_transaction_binding: Optional[bool] = False
+    rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    expires_at: Optional[str] = None
 
 
 def _server_evidence_from_session(session: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize evidence that was produced and bound by server-side modules."""
-    evidence: Dict[str, Any] = {}
+    evidence: Dict[str, Any] = {
+        "server_verified": True,
+        "evidence_timestamp": datetime.now(timezone.utc).isoformat(),
+    }
     face = session.get("face_evidence")
     if isinstance(face, dict):
         score = face.get("similarity_score", face.get("face_score"))
@@ -223,7 +230,10 @@ async def register_application(req: RegisterApplicationRequest):
     client_secret = f"nvr_sec_{secrets.token_urlsafe(32)}"
     webhook_secret = secrets.token_hex(24)
 
-    policy = DynamicPolicyEngine.get_policy(req.policy_id or "pol_standard_login")
+    policy = DynamicPolicyEngine.get_policy(
+        req.policy_id or "pol_standard_login",
+        tenant_id=req.organization_name,
+    )
     assigned_policy_id = policy["policy_id"] if policy else "pol_standard_login"
 
     app_doc = {
@@ -336,36 +346,88 @@ async def delete_application(app_id: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/policies", response_model=Dict[str, Any])
-async def list_verification_policies():
+async def list_verification_policies(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_nivora_client_id: Optional[str] = Header(None, alias="X-Nivora-Client-Id"),
+):
     """Lists all available system and custom verification policies."""
-    policies = DynamicPolicyEngine.list_policies()
+    tenant_id = None
+    if authorization and authorization.startswith("Bearer "):
+        claims = await AuthenticationLifecycleService.validate_access_session(authorization[7:].strip())
+        if claims:
+            tenant_id = claims.get("tenant_id")
+    if tenant_id is None and x_nivora_client_id:
+        app = await IntegrationAppRepository.get_by_client_id(x_nivora_client_id)
+        if app:
+            tenant_id = app.get("organization_name")
+    policies = DynamicPolicyEngine.list_policies(organization_id=tenant_id)
     return {"success": True, "policies": policies, "total": len(policies)}
 
 
 @router.post("/policies", response_model=Dict[str, Any])
-async def create_verification_policy(req: CreatePolicyRequest):
+async def create_verification_policy(
+    req: CreatePolicyRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_nivora_client_id: Optional[str] = Header(None, alias="X-Nivora-Client-Id"),
+):
     """Creates a custom verification policy."""
     try:
-        policy = DynamicPolicyEngine.create_policy(req.dict())
+        tenant_id = None
+        if authorization and authorization.startswith("Bearer "):
+            claims = await AuthenticationLifecycleService.validate_access_session(authorization[7:].strip())
+            if claims:
+                tenant_id = claims.get("tenant_id")
+        if tenant_id is None and x_nivora_client_id:
+            app = await IntegrationAppRepository.get_by_client_id(x_nivora_client_id)
+            if app:
+                tenant_id = app.get("organization_name")
+        policy = DynamicPolicyEngine.create_policy(req.dict(), organization_id=tenant_id)
         return {"success": True, "policy": policy}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail={"success": False, "message": str(ve)})
 
 
 @router.get("/policies/{policy_id}", response_model=Dict[str, Any])
-async def get_verification_policy(policy_id: str):
+async def get_verification_policy(
+    policy_id: str,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_nivora_client_id: Optional[str] = Header(None, alias="X-Nivora-Client-Id"),
+):
     """Retrieves full policy rules and required modules."""
-    policy = DynamicPolicyEngine.get_policy(policy_id)
+    tenant_id = None
+    if authorization and authorization.startswith("Bearer "):
+        claims = await AuthenticationLifecycleService.validate_access_session(authorization[7:].strip())
+        if claims:
+            tenant_id = claims.get("tenant_id")
+    if tenant_id is None and x_nivora_client_id:
+        app = await IntegrationAppRepository.get_by_client_id(x_nivora_client_id)
+        if app:
+            tenant_id = app.get("organization_name")
+    policy = DynamicPolicyEngine.get_policy(policy_id, tenant_id=tenant_id)
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found.")
     return {"success": True, "policy": policy}
 
 
 @router.put("/policies/{policy_id}", response_model=Dict[str, Any])
-async def update_verification_policy(policy_id: str, updates: Dict[str, Any]):
+async def update_verification_policy(
+    policy_id: str,
+    updates: Dict[str, Any],
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_nivora_client_id: Optional[str] = Header(None, alias="X-Nivora-Client-Id"),
+):
     """Updates custom policy and bumps its version."""
     try:
-        updated = DynamicPolicyEngine.update_policy(policy_id, updates)
+        tenant_id = None
+        if authorization and authorization.startswith("Bearer "):
+            claims = await AuthenticationLifecycleService.validate_access_session(authorization[7:].strip())
+            if claims:
+                tenant_id = claims.get("tenant_id")
+        if tenant_id is None and x_nivora_client_id:
+            app = await IntegrationAppRepository.get_by_client_id(x_nivora_client_id)
+            if app:
+                tenant_id = app.get("organization_name")
+        updated = DynamicPolicyEngine.update_policy(policy_id, updates, tenant_id=tenant_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Custom policy not found.")
         return {"success": True, "policy": updated}
@@ -400,7 +462,10 @@ async def create_verification_session(
 
     # 2. Resolve Policy
     policy_id = req.policy_id or client_app.get("policy_id") or "pol_standard_login"
-    policy = DynamicPolicyEngine.get_policy(policy_id) or DynamicPolicyEngine.get_policy("pol_standard_login")
+    policy = (
+        DynamicPolicyEngine.get_policy(policy_id, tenant_id=client_app.get("organization_name"))
+        or DynamicPolicyEngine.get_policy("pol_standard_login")
+    )
     ttl_seconds = policy.get("session_ttl_seconds", 300)
 
     request_id = f"nvr_req_{uuid.uuid4().hex[:16]}"
@@ -561,7 +626,15 @@ async def complete_verification_session(
         )
 
     # 1. Resolve Policy & Context
-    policy = DynamicPolicyEngine.get_policy(tx.get("policy_id", "pol_standard_login"))
+    policy = DynamicPolicyEngine.get_policy(
+        tx.get("policy_id", "pol_standard_login"),
+        tenant_id=client_app.get("organization_name"),
+    )
+    if not policy:
+        raise HTTPException(
+            status_code=403,
+            detail={"success": False, "error_code": "POLICY_TENANT_MISMATCH", "message": "Policy is not owned by this tenant."},
+        )
     context = {
         "purpose": tx.get("purpose", "LOGIN"),
         "amount": tx.get("amount", 0.0),
@@ -722,6 +795,36 @@ async def cancel_verification_session(
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. Verification Results & Public Keys API
 # ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/risk-evaluations", response_model=Dict[str, Any])
+async def list_risk_evaluations(
+    limit: int = Query(50, ge=1, le=200),
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
+):
+    tenant_id = client_app.get("organization_name")
+    records = await RiskEvaluationRepository.list_evaluations(
+        tenant_id=tenant_id,
+        limit=limit,
+    )
+    return {"success": True, "evaluations": records, "total": len(records)}
+
+
+@router.get("/risk-evaluations/{evaluation_id}", response_model=Dict[str, Any])
+async def get_risk_evaluation(
+    evaluation_id: str,
+    client_app: Dict[str, Any] = Depends(authenticate_external_client),
+):
+    record = await RiskEvaluationRepository.get_evaluation(
+        evaluation_id=evaluation_id,
+        tenant_id=client_app.get("organization_name"),
+    )
+    if not record:
+        raise HTTPException(
+            status_code=404,
+            detail={"success": False, "error_code": "RISK_EVALUATION_NOT_FOUND", "message": "Risk evaluation was not found for this tenant."},
+        )
+    return {"success": True, "evaluation": record}
+
 
 @router.get("/verification-results/{verification_id}", response_model=Dict[str, Any])
 async def get_verification_result(

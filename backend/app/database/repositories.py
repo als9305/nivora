@@ -22,6 +22,7 @@ from security.biometric_crypto import encrypt_template, decrypt_template
 _in_memory_users: Dict[str, Dict[str, Any]] = {}
 _in_memory_logs: List[Dict[str, Any]] = []
 _in_memory_face_templates: Dict[str, Dict[str, Any]] = {}
+_in_memory_risk_evaluations: Dict[str, Dict[str, Any]] = {}
 
 
 class UserRepository:
@@ -398,6 +399,158 @@ class AuthLogRepository:
     # Method aliases for platform security services
     create_log = log_attempt
     get_recent_logs = get_all_logs
+
+
+class PolicyRepository:
+    """Tenant-scoped persistence for versioned verification policies."""
+
+    _lock = threading.RLock()
+    _memory: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    async def save_policy(policy: Dict[str, Any]) -> str:
+        policy_id = policy["policy_id"]
+        with PolicyRepository._lock:
+            PolicyRepository._memory[policy_id] = dict(policy)
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                record = dict(policy)
+                await mongodb.db.verification_policies.update_one(
+                    {"policy_id": policy_id, "version": policy.get("version")},
+                    {"$set": record},
+                    upsert=True,
+                )
+            except Exception as exc:
+                logger.error("Failed to persist verification policy: %s", exc)
+        return policy_id
+
+    @staticmethod
+    async def get_policy(policy_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query: Dict[str, Any] = {"policy_id": policy_id}
+                if tenant_id is not None:
+                    query["organization_id"] = tenant_id
+                doc = await mongodb.db.verification_policies.find_one(query)
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as exc:
+                logger.error("Failed to retrieve verification policy: %s", exc)
+        with PolicyRepository._lock:
+            policy = PolicyRepository._memory.get(policy_id)
+            if policy and (tenant_id is None or policy.get("organization_id") == tenant_id):
+                return dict(policy)
+        return None
+
+    @staticmethod
+    async def update_policy(
+        policy_id: str,
+        tenant_id: str,
+        expected_version: str,
+        updates: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                result = await mongodb.db.verification_policies.find_one_and_update(
+                    {
+                        "policy_id": policy_id,
+                        "organization_id": tenant_id,
+                        "version": expected_version,
+                        "is_system": False,
+                    },
+                    {"$set": updates},
+                    return_document=ReturnDocument.AFTER,
+                )
+                if result:
+                    result["_id"] = str(result["_id"])
+                    with PolicyRepository._lock:
+                        PolicyRepository._memory[policy_id] = dict(result)
+                    return result
+                return None
+            except Exception as exc:
+                raise RuntimeError("Atomic policy update failed.") from exc
+        with PolicyRepository._lock:
+            policy = PolicyRepository._memory.get(policy_id)
+            if (
+                not policy
+                or policy.get("organization_id") != tenant_id
+                or policy.get("version") != expected_version
+                or policy.get("is_system")
+            ):
+                return None
+            policy.update(updates)
+            return dict(policy)
+
+
+class RiskEvaluationRepository:
+    """Persists normalized, explainable risk evaluations without raw evidence."""
+
+    _lock = threading.RLock()
+
+    @staticmethod
+    async def save_evaluation(record: Dict[str, Any]) -> str:
+        evaluation_id = record.get("evaluation_id") or f"risk_eval_{uuid.uuid4().hex[:16]}"
+        record["evaluation_id"] = evaluation_id
+        if "created_at" not in record:
+            record["created_at"] = datetime.now(timezone.utc).isoformat()
+
+        with RiskEvaluationRepository._lock:
+            _in_memory_risk_evaluations[evaluation_id] = dict(record)
+
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                await mongodb.db.risk_evaluations.insert_one(dict(record))
+            except Exception as exc:
+                logger.error("Failed to persist risk evaluation: %s", exc)
+        return evaluation_id
+
+    @staticmethod
+    async def get_evaluation(evaluation_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query: Dict[str, Any] = {"evaluation_id": evaluation_id}
+                if tenant_id is not None:
+                    query["tenant_id"] = tenant_id
+                doc = await mongodb.db.risk_evaluations.find_one(query)
+                if doc:
+                    doc["_id"] = str(doc["_id"])
+                    return doc
+            except Exception as exc:
+                logger.error("Failed to retrieve risk evaluation: %s", exc)
+
+        with RiskEvaluationRepository._lock:
+            record = _in_memory_risk_evaluations.get(evaluation_id)
+            if record and (tenant_id is None or record.get("tenant_id") == tenant_id):
+                return dict(record)
+        return None
+
+    @staticmethod
+    async def list_evaluations(
+        tenant_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        limit = max(1, min(limit, 200))
+        if mongodb.is_mongodb_connected and mongodb.db is not None:
+            try:
+                query = {"tenant_id": tenant_id} if tenant_id is not None else {}
+                cursor = mongodb.db.risk_evaluations.find(query).sort("created_at", -1).limit(limit)
+                records = []
+                async for doc in cursor:
+                    doc["_id"] = str(doc["_id"])
+                    records.append(doc)
+                return records
+            except Exception as exc:
+                logger.error("Failed to list risk evaluations: %s", exc)
+
+        with RiskEvaluationRepository._lock:
+            records = list(_in_memory_risk_evaluations.values())
+        records = [
+            record for record in records
+            if tenant_id is None or record.get("tenant_id") == tenant_id
+        ]
+        records.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+        return records[:limit]
 
 
 _in_memory_integration_apps: Dict[str, Dict[str, Any]] = {}
