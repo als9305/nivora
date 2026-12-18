@@ -114,7 +114,12 @@ class IndustryTemplatesService:
         return INDUSTRY_TEMPLATES.get(template_id)
 
     @classmethod
-    def instantiate_template_as_policy(cls, template_id: str, custom_name: Optional[str] = None) -> Dict[str, Any]:
+    def instantiate_template_as_policy(
+        cls,
+        template_id: str,
+        custom_name: Optional[str] = None,
+        organization_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Instantiates an industry template as an active, customizable tenant verification policy."""
         tpl = cls.get_template(template_id)
         if not tpl:
@@ -136,5 +141,5 @@ class IndustryTemplatesService:
             }
         }
 
-        created = DynamicPolicyEngine.create_policy(policy_doc)
+        created = DynamicPolicyEngine.create_policy(policy_doc, organization_id=organization_id)
         return created

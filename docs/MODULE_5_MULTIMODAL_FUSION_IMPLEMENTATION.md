@@ -19,6 +19,23 @@ gateway is fail-closed and emits only `ALLOW`, `DENY`, or `STEP_UP`.
   credentials, JWTs, embeddings, or biometric templates.
 - Configurable thresholds: `GATEWAY_STEP_UP_RISK` and `GATEWAY_DENY_RISK`.
 
+## Centralized Risk and Policy Engine
+
+Phase 5 routes gateway authorization through
+`CentralizedRiskPolicyEngine`.  The engine:
+
+- normalizes and validates only server-produced evidence;
+- combines biometric, device, session, purpose, transaction, and retry risk;
+- applies immutable system and tenant-owned versioned policies;
+- evaluates deterministic, priority-ordered rules with deny precedence;
+- prevents custom policies from lowering mandatory face, liveness, voice, or
+  deepfake controls; and
+- persists normalized risk evaluations and tenant-scoped audit metadata.
+
+Risk evaluation records are available only to the owning integration tenant:
+`GET /api/v1/integrations/risk-evaluations` and
+`GET /api/v1/integrations/risk-evaluations/{evaluation_id}`.
+
 ```mermaid
 flowchart TD
     subgraph INPUTS["Production Client Sensing (No File Uploads)"]

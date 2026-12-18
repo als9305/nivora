@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 from app.utils.logging import logger
 from app.database import mongodb
+from app.services.risk_policy_engine import CentralizedRiskPolicyEngine
 
 SYSTEM_POLICIES = {
     "pol_standard_login": {
@@ -115,18 +116,23 @@ class DynamicPolicyEngine:
     """Manages system and custom verification policies with semantic validation and versioning."""
 
     @classmethod
-    def get_policy(cls, policy_id: str) -> Optional[Dict[str, Any]]:
+    def get_policy(cls, policy_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieves a policy by ID (system policies take priority, followed by custom policies)."""
         if policy_id in SYSTEM_POLICIES:
             return dict(SYSTEM_POLICIES[policy_id])
         if policy_id in _custom_policies:
-            return dict(_custom_policies[policy_id])
+            policy = _custom_policies[policy_id]
+            if tenant_id is None or policy.get("organization_id") == tenant_id:
+                return dict(policy)
+            return None
         collection = mongodb.get_sync_collection("verification_policies")
         if collection is not None:
             try:
                 doc = collection.find_one({"policy_id": policy_id})
                 if doc:
                     doc.pop("_id", None)
+                    if tenant_id is not None and doc.get("organization_id") != tenant_id:
+                        return None
                     _custom_policies[policy_id] = dict(doc)
                     return dict(doc)
             except Exception as exc:
@@ -146,6 +152,17 @@ class DynamicPolicyEngine:
     def list_policies(cls, organization_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Lists all system policies and policies belonging to the specified organization."""
         results = [dict(p) for p in SYSTEM_POLICIES.values()]
+        collection = mongodb.get_sync_collection("verification_policies")
+        if collection is not None:
+            try:
+                query = {} if organization_id is None else {"organization_id": organization_id}
+                for doc in collection.find(query):
+                    doc.pop("_id", None)
+                    policy_id = doc.get("policy_id")
+                    if policy_id:
+                        _custom_policies[policy_id] = dict(doc)
+            except Exception as exc:
+                logger.error("Could not list persisted verification policies: %s", exc)
         for p in _custom_policies.values():
             if not organization_id or p.get("organization_id") == organization_id:
                 results.append(dict(p))
@@ -162,6 +179,11 @@ class DynamicPolicyEngine:
         req_modules = data.get("required_modules", ["face_identity", "face_liveness"])
         if not req_modules:
             raise ValueError("A policy must mandate at least one verification module.")
+        if not isinstance(req_modules, list):
+            raise ValueError("required_modules must be a list.")
+        allowed_modules = {"face_identity", "face_liveness", "voice_identity", "audio_anti_spoofing", "deepfake_detection"}
+        if any(module not in allowed_modules for module in req_modules):
+            raise ValueError("Policy contains an unsupported verification module.")
 
         # Security Invariant: Face Identity and Face Liveness cannot be decoupled in standard flows
         if "face_identity" in req_modules and "face_liveness" not in req_modules:
@@ -188,9 +210,18 @@ class DynamicPolicyEngine:
             "inconclusive_action": data.get("inconclusive_action", "STEP_UP"),
             "session_ttl_seconds": int(data.get("session_ttl_seconds", 300)),
             "requires_transaction_binding": bool(data.get("requires_transaction_binding", False)),
+            "conditions": data.get("conditions") if isinstance(data.get("conditions"), dict) else {},
+            "rules": data.get("rules") if isinstance(data.get("rules"), list) else [],
+            "expires_at": data.get("expires_at"),
+            "step_up_on_new_device": bool(data.get("step_up_on_new_device", False)),
+            "metadata": data.get("metadata") if isinstance(data.get("metadata"), dict) else {},
             "created_at": now_iso,
             "updated_at": now_iso
         }
+
+        policy_error = CentralizedRiskPolicyEngine.validate_policy(policy_doc)
+        if policy_error:
+            raise ValueError(f"Invalid policy: {policy_error}")
 
         _custom_policies[policy_id] = policy_doc
         collection = mongodb.get_sync_collection("verification_policies")
@@ -205,11 +236,13 @@ class DynamicPolicyEngine:
         return policy_doc
 
     @classmethod
-    def update_policy(cls, policy_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def update_policy(cls, policy_id: str, updates: Dict[str, Any], tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Updates a custom policy and bumps its version (e.g. 1.0.0 -> 1.1.0)."""
         if policy_id in SYSTEM_POLICIES:
             raise ValueError("System policies are immutable and cannot be modified.")
         if policy_id not in _custom_policies:
+            return None
+        if tenant_id is not None and _custom_policies[policy_id].get("organization_id") != tenant_id:
             return None
 
         pol = _custom_policies[policy_id]
@@ -220,12 +253,19 @@ class DynamicPolicyEngine:
         for k in ["name", "description", "required_modules", "min_face_similarity",
                   "min_liveness_score", "min_voice_similarity", "max_deepfake_probability",
                   "max_risk_allowed", "inconclusive_action", "session_ttl_seconds",
-                  "requires_transaction_binding", "is_active"]:
+                  "requires_transaction_binding", "is_active", "conditions", "rules",
+                  "expires_at", "step_up_on_new_device", "metadata"]:
             if k in updates:
                 pol[k] = updates[k]
 
+        req_modules = pol.get("required_modules")
+        if "face_identity" in req_modules and "face_liveness" not in req_modules:
+            raise ValueError("Face identity requires face liveness as a mandatory control.")
         pol["version"] = new_version
         pol["updated_at"] = datetime.now(timezone.utc).isoformat()
+        policy_error = CentralizedRiskPolicyEngine.validate_policy(pol)
+        if policy_error:
+            raise ValueError(f"Invalid policy: {policy_error}")
         _custom_policies[policy_id] = pol
         collection = mongodb.get_sync_collection("verification_policies")
         if collection is not None:

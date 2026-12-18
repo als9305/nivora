@@ -11,9 +11,8 @@ from typing import Any, Dict, Optional
 
 from app.config import settings
 from app.database.repositories import AuthLogRepository
-from app.services.decision_engine import AdaptiveDecisionEngine
 from app.services.device_trust_service import DeviceTrustService
-from app.services.risk_engine import AdaptiveRiskEngine
+from app.services.risk_policy_engine import CentralizedRiskPolicyEngine
 from app.utils.logging import logger
 
 
@@ -75,137 +74,27 @@ class AdaptiveSecurityGateway:
         session_elapsed_ratio: float = 0.0,
         audit: bool = True,
     ) -> Dict[str, Any]:
-        """Produce exactly ALLOW, DENY, or STEP_UP."""
+        """Produce exactly ALLOW, DENY, or STEP_UP through the central engine."""
         evidence = evidence if isinstance(evidence, dict) else {}
-
-        if replayed:
-            session_valid = False
-            replay_reason = "SESSION_REPLAY_DETECTED"
-        else:
-            replay_reason = None
-
-        if not session_valid:
-            result = {
-                "decision": "DENY",
-                "authorization": "DENY",
-                "policy_id": policy.get("policy_id", "pol_standard_login"),
-                "policy_version": policy.get("version", "1.0.0"),
-                "reason_codes": [replay_reason or "SESSION_EXPIRED_OR_INVALID"],
-                "detailed_reasons": ["The authentication session is expired, invalid, or already consumed."],
-                "failed_gates": ["session_validity"],
-                "risk_score": 100.0,
-                "risk_level": "CRITICAL",
-            }
-            if audit:
-                await cls._audit(context, evidence, result, device_assessment)
-            return result
-
         if device_assessment is None:
             device_assessment = {
                 "trust_status": "CONTEXT_UNAVAILABLE",
                 "risk_penalty": 50.0,
                 "reasons": ["Device context was unavailable."],
             }
-
-        required_modules = policy.get("required_modules") or []
-        missing = cls._missing_evidence(required_modules, evidence)
-        if missing:
-            result = {
-                "decision": "DENY",
-                "authorization": "DENY",
-                "policy_id": policy.get("policy_id", "pol_standard_login"),
-                "policy_version": policy.get("version", "1.0.0"),
-                "reason_codes": ["MISSING_REQUIRED_EVIDENCE"],
-                "detailed_reasons": [f"Required server evidence is unavailable: {', '.join(missing)}."],
-                "failed_gates": ["evidence_integrity"],
-                "risk_score": 100.0,
-                "risk_level": "CRITICAL",
-            }
-            if audit:
-                await cls._audit(context, evidence, result, device_assessment)
-            return result
-
-        try:
-            risk_assessment = AdaptiveRiskEngine.evaluate_risk(
-                context=context,
-                evidence=evidence,
-                recent_failures_count=max(0, int(recent_failures_count)),
-                session_elapsed_ratio=max(0.0, min(1.0, float(session_elapsed_ratio))),
-            )
-        except Exception as exc:
-            logger.error("Risk dependency failed: %s", exc, exc_info=True)
-            risk_assessment = {
-                "risk_score": 100.0,
-                "risk_level": "CRITICAL",
-                "contributions": [],
-                "signal_status": {"risk_engine": "DEPENDENCY_FAILURE"},
-            }
-
-        risk_score = cls._finite_score(risk_assessment.get("risk_score"))
-        if risk_score is None:
-            risk_score = 100.0
-        device_penalty = cls._finite_score(device_assessment.get("risk_penalty"))
-        if device_penalty is None:
-            device_penalty = 0.0
-        risk_score = min(100.0, max(0.0, risk_score + device_penalty))
-
-        trust_status = str(device_assessment.get("trust_status", "CONTEXT_UNAVAILABLE")).upper()
-        if trust_status in {"REVOKED_DEVICE", "AUTOMATION_BOT_DETECTED", "DEPENDENCY_FAILURE"}:
-            result = {
-                "decision": "DENY",
-                "authorization": "DENY",
-                "policy_id": policy.get("policy_id", "pol_standard_login"),
-                "policy_version": policy.get("version", "1.0.0"),
-                "reason_codes": [trust_status],
-                "detailed_reasons": list(device_assessment.get("reasons") or ["Device trust validation failed."]),
-                "failed_gates": ["device_trust"],
-                "risk_score": 100.0,
-                "risk_level": "CRITICAL",
-            }
-            if audit:
-                await cls._audit(context, evidence, result, device_assessment)
-            return result
-
-        risk_assessment = dict(risk_assessment)
-        risk_assessment["risk_score"] = round(risk_score, 1)
-        risk_assessment["risk_level"] = cls._risk_level(risk_score)
-        decision_result = AdaptiveDecisionEngine.evaluate(
+        result = await CentralizedRiskPolicyEngine.evaluate(
             policy=policy,
             evidence=evidence,
-            risk_assessment=risk_assessment,
-            is_session_valid=True,
+            context=context,
+            session_valid=session_valid,
+            replayed=replayed,
+            device_assessment=device_assessment,
+            recent_failures_count=recent_failures_count,
+            session_elapsed_ratio=session_elapsed_ratio,
         )
-
-        if risk_score >= float(getattr(settings, "GATEWAY_DENY_RISK", 70.0)):
-            decision = "DENY"
-        elif risk_score >= float(getattr(settings, "GATEWAY_STEP_UP_RISK", 35.0)):
-            decision = "STEP_UP"
-        else:
-            decision = decision_result["decision"]
-
-        if decision in {"REVIEW", "STEP-UP OTP", "STEP-UP", "STEP_UP"}:
-            decision = "STEP_UP"
-        elif decision in {"BLOCK", "REJECT"}:
-            decision = "DENY"
-        elif decision != "ALLOW":
-            decision = "DENY"
-
-        if trust_status in {"UNRECOGNIZED_NEW_DEVICE", "SUSPICIOUS_DEVICE", "CONTEXT_UNAVAILABLE"}:
-            if decision == "ALLOW":
-                decision = "STEP_UP"
-
-        decision_result["decision"] = decision
-        decision_result["authorization"] = decision
-        decision_result["risk_score"] = round(risk_score, 1)
-        decision_result["risk_level"] = cls._risk_level(risk_score)
-        if trust_status in {"UNRECOGNIZED_NEW_DEVICE", "SUSPICIOUS_DEVICE", "CONTEXT_UNAVAILABLE"}:
-            decision_result["reason_codes"] = list(dict.fromkeys(
-                decision_result.get("reason_codes", []) + ["ADDITIONAL_DEVICE_VERIFICATION_REQUIRED"]
-            ))
-
         if audit:
-            await cls._audit(context, evidence, decision_result, device_assessment)
-        return decision_result
+            await cls._audit(context, evidence, result, device_assessment)
+        return result
 
     @staticmethod
     def _risk_level(score: float) -> str:
