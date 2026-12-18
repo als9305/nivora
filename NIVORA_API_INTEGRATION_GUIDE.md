@@ -6,6 +6,18 @@
 
 ## 1. Overview
 
+### Adaptive gateway completion contract
+
+`POST /api/v1/integrations/verification-sessions/{session_id}/complete` requires
+valid integration credentials and a pending, tenant-matching verification
+session. Completion is single-use and uses evidence stored server-side by the
+authentication modules. Payload fields named `evidence` or `decision_override`
+are deprecated and cannot grant access.
+
+The response decision is one of `ALLOW`, `DENY`, or `STEP_UP`. Missing evidence,
+expired/replayed sessions, revoked or suspicious devices, and dependency failures
+fail closed.
+
 Nivora provides an external integration layer enabling third-party enterprise applications (such as banking portals, privileged access gateways, telemedicine platforms, or critical infrastructure systems) to delegate multimodal identity and deepfake verification to Nivora.
 
 ### The Integration Workflow

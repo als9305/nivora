@@ -10,6 +10,7 @@ import uuid
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 from app.utils.logging import logger
+from app.database import mongodb
 
 SYSTEM_POLICIES = {
     "pol_standard_login": {
@@ -120,6 +121,16 @@ class DynamicPolicyEngine:
             return dict(SYSTEM_POLICIES[policy_id])
         if policy_id in _custom_policies:
             return dict(_custom_policies[policy_id])
+        collection = mongodb.get_sync_collection("verification_policies")
+        if collection is not None:
+            try:
+                doc = collection.find_one({"policy_id": policy_id})
+                if doc:
+                    doc.pop("_id", None)
+                    _custom_policies[policy_id] = dict(doc)
+                    return dict(doc)
+            except Exception as exc:
+                logger.error("Could not load verification policy %s: %s", policy_id, exc)
         # Aliases
         if policy_id.upper() == "STANDARD" or policy_id.lower() == "standard_login":
             return dict(SYSTEM_POLICIES["pol_standard_login"])
@@ -143,6 +154,7 @@ class DynamicPolicyEngine:
     @classmethod
     def create_policy(cls, data: Dict[str, Any], organization_id: Optional[str] = None) -> Dict[str, Any]:
         """Creates and validates a new custom verification policy."""
+        thresholds = data.get("thresholds") if isinstance(data.get("thresholds"), dict) else {}
         name = data.get("name", "").strip()
         if not name:
             raise ValueError("Policy name cannot be empty.")
@@ -168,10 +180,10 @@ class DynamicPolicyEngine:
             "is_system": False,
             "is_active": True,
             "required_modules": req_modules,
-            "min_face_similarity": float(data.get("min_face_similarity", 0.60)),
-            "min_liveness_score": float(data.get("min_liveness_score", 0.50)),
-            "min_voice_similarity": float(data.get("min_voice_similarity", 0.60)) if "voice_identity" in req_modules else 0.0,
-            "max_deepfake_probability": float(data.get("max_deepfake_probability", 0.40)),
+            "min_face_similarity": float(thresholds.get("min_face_similarity", data.get("min_face_similarity", 0.60))),
+            "min_liveness_score": float(thresholds.get("min_liveness_score", data.get("min_liveness_score", 0.50))),
+            "min_voice_similarity": float(thresholds.get("min_voice_similarity", data.get("min_voice_similarity", 0.60))) if "voice_identity" in req_modules else 0.0,
+            "max_deepfake_probability": float(thresholds.get("max_deepfake_probability", data.get("max_deepfake_probability", 0.40))),
             "max_risk_allowed": float(data.get("max_risk_allowed", 30.0)),
             "inconclusive_action": data.get("inconclusive_action", "STEP_UP"),
             "session_ttl_seconds": int(data.get("session_ttl_seconds", 300)),
@@ -181,6 +193,14 @@ class DynamicPolicyEngine:
         }
 
         _custom_policies[policy_id] = policy_doc
+        collection = mongodb.get_sync_collection("verification_policies")
+        if collection is not None:
+            try:
+                record = dict(policy_doc)
+                record["_id"] = policy_id
+                collection.replace_one({"policy_id": policy_id}, record, upsert=True)
+            except Exception as exc:
+                logger.error("Could not persist custom verification policy: %s", exc)
         logger.info(f"Registered custom verification policy '{name}' (ID: {policy_id})")
         return policy_doc
 
@@ -207,5 +227,13 @@ class DynamicPolicyEngine:
         pol["version"] = new_version
         pol["updated_at"] = datetime.now(timezone.utc).isoformat()
         _custom_policies[policy_id] = pol
+        collection = mongodb.get_sync_collection("verification_policies")
+        if collection is not None:
+            try:
+                record = dict(pol)
+                record["_id"] = policy_id
+                collection.replace_one({"policy_id": policy_id}, record, upsert=True)
+            except Exception as exc:
+                logger.error("Could not persist verification policy update: %s", exc)
         logger.info(f"Updated policy {policy_id} to version {new_version}")
         return pol

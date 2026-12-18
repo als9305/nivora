@@ -6,6 +6,7 @@ Cryptographic Assertions (Dilithium-5 / JWS), and Webhook dispatching with SSRF 
 
 import time
 import pytest
+import asyncio
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -14,6 +15,9 @@ from app.services.policy_engine import DynamicPolicyEngine
 from app.services.risk_engine import AdaptiveRiskEngine
 from app.services.decision_engine import AdaptiveDecisionEngine
 from app.services.webhook_service import WebhookService
+from app.services.voice_service import VoiceSessionManager
+from app.services.device_trust_service import DeviceTrustService
+from app.services.adaptive_security_gateway import AdaptiveSecurityGateway
 
 client = TestClient(app)
 
@@ -111,8 +115,8 @@ def test_verification_session_and_assertion():
         "/api/v1/integrations/verification-sessions",
         json={
             "user_id": "cust_sarah_09",
-            "purpose": "HIGH_VALUE_TRANSACTION",
-            "amount": 25000.0,
+            "purpose": "LOGIN",
+            "amount": 0.0,
             "currency": "USD",
             "callback_url": "https://fintech.example.com/callback",
             "metadata": {"account_tier": "PRIVATE_WEALTH"}
@@ -131,6 +135,31 @@ def test_verification_session_and_assertion():
     assert session_id in verification_url
 
     # 3. Complete Verification Session (as worker)
+    telemetry = {
+        "user_agent": "Nivora-Gateway-Test",
+        "screen_resolution": "1920x1080",
+        "platform": "Linux",
+        "language": "en-US",
+        "timezone": "UTC",
+        "canvas_hash": "trusted-test-hash",
+    }
+    asyncio.run(DeviceTrustService.register_device(
+        "cust_sarah_09", "Trusted Test Device", telemetry, "127.0.0.1"
+    ))
+    VoiceSessionManager.store_face_evidence(session_id, "cust_sarah_09", {
+        "matched": True,
+        "face_score": 0.88,
+        "similarity_score": 0.88,
+    })
+    VoiceSessionManager.store_liveness_evidence(session_id, "cust_sarah_09", {
+        "success": True,
+        "liveness": "LIVE",
+        "score": 0.94,
+    })
+    VoiceSessionManager.store_deepfake_evidence(session_id, "cust_sarah_09", {
+        "success": True,
+        "deepfake_probability": 0.02,
+    })
     complete_res = client.post(
         f"/api/v1/integrations/verification-sessions/{session_id}/complete",
         json={
@@ -140,7 +169,8 @@ def test_verification_session_and_assertion():
                 "liveness_score": 0.94,
                 "voice_similarity": 0.82,
                 "deepfake_probability": 0.02
-            }
+            },
+            "telemetry": telemetry,
         },
         headers={
             "X-Nivora-Client-Id": cid,
@@ -171,6 +201,18 @@ def test_verification_session_and_assertion():
     assert rdata["result"]["authorization_decision"] == "ALLOW"
     assert rdata["result"]["risk_level"] in ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 
+    replay_res = client.post(
+        f"/api/v1/integrations/verification-sessions/{session_id}/complete",
+        json={"telemetry": telemetry},
+        headers={
+            "X-Nivora-Client-Id": cid,
+            "X-Nivora-Client-Secret": csec,
+            "X-Nivora-Timestamp": str(int(time.time())),
+        }
+    )
+    assert replay_res.status_code == 400
+    assert replay_res.json()["detail"]["error_code"] == "SESSION_ALREADY_CONSUMED"
+
 
 def test_ssrf_webhook_protection():
     """Verify that dangerous private IP endpoints are rejected for webhooks."""
@@ -192,3 +234,79 @@ def test_ssrf_webhook_protection():
     assert res.status_code == 400
     detail = res.json()["detail"]
     assert "SSRF" in detail.get("error_code", "") or "blocked" in detail.get("message", "").lower() or "rejected" in detail.get("message", "").lower()
+
+
+def test_gateway_missing_evidence_is_denied():
+    result = asyncio.run(AdaptiveSecurityGateway.evaluate(
+        policy=DynamicPolicyEngine.get_policy("pol_standard_login"),
+        evidence={},
+        context={"user_id": "missing-evidence-user", "session_id": "vsess_missing"},
+        session_valid=True,
+        device_assessment={"trust_status": "TRUSTED", "risk_penalty": 0.0, "reasons": []},
+        audit=False,
+    ))
+    assert result["decision"] == "DENY"
+    assert "MISSING_REQUIRED_EVIDENCE" in result["reason_codes"]
+
+
+def test_gateway_replayed_session_is_denied():
+    policy = DynamicPolicyEngine.get_policy("pol_standard_login")
+    evidence = {
+        "face_matched": True,
+        "face_similarity": 0.90,
+        "liveness_verdict": "LIVE",
+        "liveness_score": 0.90,
+        "deepfake_probability": 0.02,
+    }
+    result = asyncio.run(AdaptiveSecurityGateway.evaluate(
+        policy=policy,
+        evidence=evidence,
+        context={"user_id": "replay-user", "session_id": "vsess_replay"},
+        session_valid=True,
+        replayed=True,
+        device_assessment={"trust_status": "TRUSTED", "risk_penalty": 0.0, "reasons": []},
+        audit=False,
+    ))
+    assert result["decision"] == "DENY"
+    assert "SESSION_REPLAY_DETECTED" in result["reason_codes"]
+
+
+def test_gateway_revoked_device_is_denied():
+    policy = DynamicPolicyEngine.get_policy("pol_standard_login")
+    evidence = {
+        "face_matched": True,
+        "face_similarity": 0.90,
+        "liveness_verdict": "LIVE",
+        "liveness_score": 0.90,
+        "deepfake_probability": 0.02,
+    }
+    result = asyncio.run(AdaptiveSecurityGateway.evaluate(
+        policy=policy,
+        evidence=evidence,
+        context={"user_id": "revoked-user", "session_id": "vsess_revoked"},
+        session_valid=True,
+        device_assessment={"trust_status": "REVOKED_DEVICE", "risk_penalty": 80.0, "reasons": ["Revoked"]},
+        audit=False,
+    ))
+    assert result["decision"] == "DENY"
+    assert "REVOKED_DEVICE" in result["reason_codes"]
+
+
+def test_gateway_new_device_requires_step_up():
+    policy = DynamicPolicyEngine.get_policy("pol_standard_login")
+    evidence = {
+        "face_matched": True,
+        "face_similarity": 0.90,
+        "liveness_verdict": "LIVE",
+        "liveness_score": 0.90,
+        "deepfake_probability": 0.02,
+    }
+    result = asyncio.run(AdaptiveSecurityGateway.evaluate(
+        policy=policy,
+        evidence=evidence,
+        context={"user_id": "new-device-user", "session_id": "vsess_new"},
+        session_valid=True,
+        device_assessment={"trust_status": "UNRECOGNIZED_NEW_DEVICE", "risk_penalty": 25.0, "reasons": ["New"]},
+        audit=False,
+    ))
+    assert result["decision"] == "STEP_UP"

@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # Risk Boundaries
     RISK_THRESHOLD_LOW: int = 35
     RISK_THRESHOLD_MEDIUM: int = 70
+    GATEWAY_STEP_UP_RISK: float = 35.0
+    GATEWAY_DENY_RISK: float = 70.0
+    GATEWAY_NEW_DEVICE_STEP_UP: bool = True
 
     # Risk Engine Weights
     WEIGHT_FACE: float = 0.20
